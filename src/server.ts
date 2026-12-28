@@ -1,12 +1,16 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ResearchEngine } from "./core/engine.js";
+import { addWatch, loadRadarState, removeWatch, runRadar } from "./core/radar.js";
 import {
+  formatBriefOutput,
   formatInspectionOutput,
+  formatRadarOutput,
   formatRelatedOutput,
   formatSearchOutput,
   formatSourcesOutput,
   formatTrendingOutput,
+  formatWatchList,
 } from "./format.js";
 
 const SOURCE_IDS = [
@@ -21,6 +25,7 @@ const SOURCE_IDS = [
   "lesswrong",
   "datasets",
   "stackexchange",
+  "blogs",
   "hackernews",
   "bluesky",
   "packages",
@@ -44,6 +49,42 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         "When the user mentions a project idea, technical problem, research question, or domain they want to explore (AI, science, math, or software), proactively run `research_search` to discover existing repos, evals, benchmarks, papers, and practitioner discussions.",
         "Always follow up promising hits with `inspect_artifact` (to read actual READMEs, paper abstracts/links, model cards, or HN critiques) and `find_related` (to trace citations, official code, and community discussions) before synthesizing your recommendations.",
       ].join(" "),
+    },
+  );
+
+  server.registerTool(
+    "research_brief",
+    {
+      title: "Single-Call Research Dossier (Search + Auto-Inspect)",
+      description:
+        "Fast single-call compound research dossier: runs multi-source search, filters for relevance, automatically deep-inspects the top 2-4 artifacts in parallel (stripping README boilerplate), and returns one compact token-budgeted brief.",
+      inputSchema: {
+        query: z.string().min(1).describe("Topic, technique, benchmark, or problem to research."),
+        domain: z.enum(DOMAINS).default("auto").describe("Domain hint (default: auto)."),
+        sources: z.array(z.enum(SOURCE_IDS)).optional().describe("Optional explicit source IDs."),
+        includeX: z.boolean().default(false).describe("Also query X/Twitter if available."),
+        recency: z.enum(RECENCY).default("any").describe("Recency window."),
+        sort: z.enum(SORT_MODES).default("relevance").describe("Ranking mode."),
+        limit: z.number().int().min(3).max(25).default(10).describe("Total clusters to include."),
+        inspectTop: z.number().int().min(1).max(5).default(3).describe("Top clusters to deep-inspect."),
+        maxChars: z.number().int().min(3000).max(30000).default(12000).describe("Total character budget."),
+      },
+    },
+    async (args) => {
+      const result = await engine.brief({
+        query: args.query,
+        domain: args.domain,
+        sources: args.sources,
+        includeX: args.includeX,
+        recency: args.recency,
+        sort: args.sort,
+        limit: args.limit,
+        inspectTop: args.inspectTop,
+        maxChars: args.maxChars,
+      });
+      return {
+        content: [{ type: "text", text: formatBriefOutput(result) }],
+      };
     },
   );
 
@@ -164,8 +205,12 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .string()
           .min(1)
           .describe(
-            "URL or canonical ID from research_search (e.g., 'github:owner/repo', 'arxiv:2511.15755', 'hf:model:org/model', 'hn:12345', or any https:// URL).",
+            "URL or canonical ID from research_search (e.g., 'github:owner/repo', 'arxiv:2511.15755', 'hf:model:org/model', 'hn:12345', 'pypi:pydantic', or any https:// URL including .pdf).",
           ),
+        path: z
+          .string()
+          .optional()
+          .describe("For GitHub repos, optional file or directory path to inspect (e.g., 'evals/' or 'src/eval.py')."),
         maxChars: z
           .number()
           .int()
@@ -176,12 +221,13 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         includeFullText: z
           .boolean()
           .default(false)
-          .describe("For arXiv papers, also try fetching the HTML full-text excerpt from arxiv.org/html."),
+          .describe("For arXiv papers, fetch the HTML full-text excerpt (or fall back to PDF text extraction)."),
       },
     },
     async (args) => {
       try {
         const result = await engine.inspect(args.target, {
+          path: args.path,
           maxChars: args.maxChars,
           includeFullText: args.includeFullText,
         });
@@ -227,6 +273,62 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       return {
         content: [{ type: "text", text: formatRelatedOutput(result) }],
       };
+    },
+  );
+
+  server.registerTool(
+    "research_radar",
+    {
+      title: "Incremental Research Radar & Watchlist",
+      description:
+        "Manage saved research topic watches and run incremental radar sweeps that return ONLY newly discovered unseen artifacts since the last check.",
+      inputSchema: {
+        action: z
+          .enum(["check", "list_watches", "add_watch", "remove_watch"])
+          .default("check")
+          .describe("Action to perform."),
+        topic: z
+          .string()
+          .optional()
+          .describe("Topic query or watch ID (required for add_watch/remove_watch, optional filter for check)."),
+        domain: z.enum(DOMAINS).default("auto").describe("Domain for add_watch."),
+        recency: z.enum(RECENCY).default("month").describe("Recency window for add_watch."),
+        peek: z.boolean().default(false).describe("For check: preview unseen items without marking them seen."),
+        limit: z.number().int().min(1).max(25).default(8).describe("Max unseen items per watch."),
+      },
+    },
+    async (args) => {
+      if (args.action === "list_watches") {
+        const state = await loadRadarState();
+        return { content: [{ type: "text", text: formatWatchList(state.watches) }] };
+      }
+      if (args.action === "add_watch") {
+        if (!args.topic?.trim()) {
+          return { isError: true, content: [{ type: "text", text: "topic is required for add_watch" }] };
+        }
+        const w = await addWatch(args.topic, { domain: args.domain, recency: args.recency });
+        return { content: [{ type: "text", text: `Added watch "${w.query}" (\`${w.id}\`).` }] };
+      }
+      if (args.action === "remove_watch") {
+        if (!args.topic?.trim()) {
+          return { isError: true, content: [{ type: "text", text: "topic is required for remove_watch" }] };
+        }
+        const removed = await removeWatch(args.topic);
+        return {
+          content: [
+            {
+              type: "text",
+              text: removed ? `Removed watch "${removed.query}".` : `No watch matching "${args.topic}".`,
+            },
+          ],
+        };
+      }
+      const radar = await runRadar(engine, {
+        topic: args.topic,
+        limit: args.limit,
+        markSeen: !args.peek,
+      });
+      return { content: [{ type: "text", text: formatRadarOutput(radar) }] };
     },
   );
 

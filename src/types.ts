@@ -10,6 +10,7 @@ export type SourceId =
   | "lesswrong"
   | "datasets"
   | "stackexchange"
+  | "blogs"
   | "hackernews"
   | "bluesky"
   | "packages"
@@ -85,6 +86,7 @@ export interface ClusteredResult {
   sources: SourceId[];
   canonicalKeys: string[];
   allLinks: ArtifactLink[];
+  relevance: number;
   score: number;
 }
 

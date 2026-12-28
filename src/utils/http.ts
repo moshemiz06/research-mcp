@@ -79,6 +79,33 @@ export function truncateText(text: string, maxChars: number): string {
   return `${cleaned.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
+/**
+ * Removes noisy README/doc boilerplate (badge walls, HTML logo banners,
+ * star-history images, empty HTML comments) while preserving real headings,
+ * prose, tables, and code snippets.
+ */
+export function stripMarkdownBoilerplate(markdown: string): string {
+  return markdown
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(?:div|p)[^>]*align=["']center["'][^>]*>[\s\S]*?<\/(?:div|p)>/gi, (block) => {
+      // Keep plain heading text inside centered blocks, drop images/badges/links-only chrome
+      const inner = block
+        .replace(/<img\b[^>]*>/gi, "")
+        .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, "")
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return inner.length > 20 ? `${inner}\n` : "";
+    })
+    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, "")
+    .replace(/!\[[^\]]*\]\([^)]*(?:shields\.io|badge|star-history|visitor-badge|codecov|coveralls|github\.com\/[^)]*\/workflows)[^)]*\)/gi, "")
+    .replace(/<img\b[^>]*>/gi, "")
+    .replace(/^\s*[-*_]{3,}\s*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function formatError(err: unknown): string {
   if (err instanceof HttpError) {
     if (err.status === 429) return "rate limited (HTTP 429)";

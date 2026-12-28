@@ -19,14 +19,15 @@ pnpm build
 
 ```bash
 research sources
-research search "making agents better at orchestration with RL vs skills"
+research brief "making agents better at orchestration with RL vs skills"
 research search "agent orchestration eval" --with-x
 research trending "agents"
-research inspect openreview:<forumId>
-research inspect arxiv:2602.19672
-research inspect github:jiayuww/skillorchestra
+research inspect github:lins-lab/ms-eval --path eval
+research inspect arxiv:2602.19672 --full
 research inspect pypi:pydantic
 research related arxiv:2606.08878
+research watch add "agent orchestration"
+research radar
 ```
 
 Add `--json` to any command for structured JSON output.
@@ -53,6 +54,7 @@ Add `--json` to any command for structured JSON output.
 - **OpenReview** (ICLR/NeurIPS/ICML/COLM papers + full peer reviews & author rebuttals on `inspect`)
 - **OpenAlex** (250M+ cross-disciplinary papers & citation graphs; optional free `OPENALEX_API_KEY`)
 - **Europe PMC** (PubMed, PMC, bioRxiv, and medRxiv keyword search + abstracts)
+- **Engineering & Research Blogs (`blogs`)** (11 curated RSS/Atom feeds including Anthropic, OpenAI, DeepMind, HF Blog, Simon Willison, Lil'Log, Hamel Husain, Eugene Yan, Interconnects, Raschka, Cloudflare — 6h local disk cache + extensible via `~/.config/research-mcp/feeds.json`)
 - **LessWrong / Alignment Forum** (technical search + GraphQL full-post inspection)
 - **Datasets** (Kaggle public datasets API + Zenodo open scientific records)
 - **StackExchange** (domain-routed: MathOverflow/Math SE, Physics/CrossValidated, StackOverflow)
@@ -67,10 +69,12 @@ Add `--json` to any command for structured JSON output.
 
 **Optional extras:** `EXA_API_KEY` (blogs/Substacks), `SEMANTIC_SCHOLAR_API_KEY`.
 
-## Development
+## Development & Evals
 
 ```bash
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm eval -- --quick   # 5-query cross-domain relevance check
+pnpm eval              # full 16-query golden relevance suite
 ```

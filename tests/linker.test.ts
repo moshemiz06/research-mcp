@@ -72,17 +72,17 @@ describe("cross-source clustering and ranking", () => {
         sourceRank: 0,
       },
       {
-        id: "github:other/unrelated",
+        id: "github:other/agent-helper",
         kind: "repo",
         source: "github",
-        title: "other/unrelated",
-        url: "https://github.com/other/unrelated",
-        summary: "An unrelated demo repo.",
+        title: "other/agent-helper",
+        url: "https://github.com/other/agent-helper",
+        summary: "A small agent orchestration helper script.",
         authors: ["other"],
         metrics: { stars: 5 },
-        tags: [],
-        links: [{ type: "github", url: "https://github.com/other/unrelated", canonicalKey: "github:other/unrelated" }],
-        canonicalKeys: ["github:other/unrelated"],
+        tags: ["agents"],
+        links: [{ type: "github", url: "https://github.com/other/agent-helper", canonicalKey: "github:other/agent-helper" }],
+        canonicalKeys: ["github:other/agent-helper"],
         sourceRank: 3,
       },
     ];
@@ -140,5 +140,101 @@ describe("cross-source clustering and ranking", () => {
     expect(kinds.has("paper")).toBe(true);
     expect(kinds.has("repo")).toBe(true);
     expect(kinds.has("dataset")).toBe(true);
+  });
+
+  it("merges OpenReview, arXiv, and HN hits via fuzzy title matching even without exact shared URLs", () => {
+    const items: ResearchArtifact[] = [
+      {
+        id: "openreview:P1licWLgVf",
+        kind: "paper",
+        source: "openreview",
+        title: "TANGO: Task-Adaptive Agent Orchestration Across the Multi-Agent Lifecycle",
+        url: "https://openreview.net/forum?id=P1licWLgVf",
+        summary: "Meta-agent orchestration across reasoning tasks.",
+        authors: ["Author A"],
+        metrics: {},
+        tags: ["ICLR"],
+        links: [],
+        canonicalKeys: ["openreview:P1licWLgVf"],
+        sourceRank: 0,
+      },
+      {
+        id: "arxiv:2609.99999",
+        kind: "paper",
+        source: "arxiv",
+        title: "TANGO: Task-Adaptive Agent Orchestration across the Multi-Agent Lifecycle",
+        url: "https://arxiv.org/abs/2609.99999",
+        summary: "Task-adaptive agent orchestration.",
+        authors: ["Author A"],
+        metrics: {},
+        tags: ["cs.AI"],
+        links: [],
+        canonicalKeys: ["arxiv:2609.99999"],
+        sourceRank: 1,
+      },
+      {
+        id: "hn:555555",
+        kind: "discussion",
+        source: "hackernews",
+        title: "Show HN: TANGO: Task-Adaptive Agent Orchestration Framework",
+        url: "https://news.ycombinator.com/item?id=555555",
+        summary: "Discussion of TANGO agent orchestration.",
+        authors: ["builder"],
+        metrics: { points: 90, comments: 25 },
+        tags: ["show_hn"],
+        links: [],
+        canonicalKeys: ["hn:555555"],
+        sourceRank: 0,
+      },
+    ];
+
+    const clusters = clusterAndRankArtifacts(items, {
+      query: "agent orchestration",
+      sort: "relevance",
+    });
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0]!.sources.sort()).toEqual(["arxiv", "hackernews", "openreview"]);
+  });
+
+  it("filters weak/off-topic noise below the relevance floor instead of promoting it for diversity", () => {
+    const names = ["Alpha", "Beta", "Gamma", "Delta"];
+    const makeStrong = (i: number): ResearchArtifact => ({
+      id: `arxiv:strong-${i}`,
+      kind: "paper",
+      source: "arxiv",
+      title: `${names[i - 1]}: Reinforcement Learning for Multi-Agent Orchestration`,
+      url: `https://arxiv.org/abs/2601.0000${i}`,
+      summary: "We evaluate reinforcement learning and orchestration benchmarks.",
+      authors: [],
+      metrics: { citations: 20 },
+      tags: ["cs.AI"],
+      links: [],
+      canonicalKeys: [`arxiv:strong-${i}`],
+      sourceRank: i,
+    });
+
+    const offTopicHn: ResearchArtifact = {
+      id: "hn:noise",
+      kind: "discussion",
+      source: "hackernews",
+      title: "Show HN: Cookie Recipe Manager for Bakeries",
+      url: "https://news.ycombinator.com/item?id=noise",
+      summary: "A web app for tracking sourdough recipes and oven timers.",
+      authors: ["baker"],
+      metrics: { points: 200, comments: 50 },
+      tags: ["show_hn"],
+      links: [],
+      canonicalKeys: ["hn:noise"],
+      sourceRank: 0,
+    };
+
+    const clusters = clusterAndRankArtifacts(
+      [makeStrong(1), makeStrong(2), makeStrong(3), makeStrong(4), offTopicHn],
+      { query: "RL agent orchestration eval", sort: "relevance", limit: 4 },
+    );
+
+    expect(clusters.every((c) => c.primary.id !== "hn:noise")).toBe(true);
+    // Synonym & stem matching: "RL" matches "Reinforcement Learning", "eval" matches "evaluate"
+    expect(clusters[0]!.relevance).toBeGreaterThanOrEqual(0.8);
   });
 });

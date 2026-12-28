@@ -5,7 +5,13 @@ import type {
   InspectionResult,
   ResearchArtifact,
 } from "./types.js";
-import type { RelatedOutput, ResearchSearchOutput, TrendingOutput } from "./core/engine.js";
+import type {
+  RelatedOutput,
+  ResearchBriefOutput,
+  ResearchSearchOutput,
+  TrendingOutput,
+} from "./core/engine.js";
+import type { RadarOutput, WatchTopic } from "./core/radar.js";
 
 function formatMetrics(metrics: ArtifactMetrics): string {
   const parts: string[] = [];
@@ -249,6 +255,110 @@ export function formatRelatedOutput(res: RelatedOutput): string {
     lines.push("\nNo additional graph neighbors found yet.");
   }
 
+  return lines.join("\n");
+}
+
+export function formatBriefOutput(brief: ResearchBriefOutput): string {
+  const lines: string[] = [];
+  lines.push(`# Research Brief: "${brief.query}"`);
+  lines.push(
+    `Domain: **${brief.resolvedDomain}** | Scanned **${brief.totalArtifacts}** artifacts across ${brief.sourcesQueried.join(", ")} | Deep-inspected top **${brief.deepDives.length}**`,
+  );
+
+  if (brief.warnings.length > 0) {
+    lines.push("\n**Source notes:**");
+    for (const w of brief.warnings) lines.push(`- ${w}`);
+  }
+
+  lines.push("\n## Deep Dives\n");
+  for (const [idx, dive] of brief.deepDives.entries()) {
+    const c = dive.cluster;
+    const m = formatMetrics(mergeMetrics(c));
+    lines.push(`### ${idx + 1}. ${c.primary.title}`);
+    lines.push(
+      `- **ID**: \`${c.primary.id}\` | **URL**: ${c.primary.url} | **Sources**: ${c.sources.join(" + ")}${m ? ` | ${m}` : ""}`,
+    );
+
+    const keyLinks = c.allLinks
+      .filter((l) => l.url !== c.primary.url && l.type !== "other")
+      .slice(0, 5);
+    if (keyLinks.length > 0) {
+      lines.push(
+        `- **Linked**: ${keyLinks.map((l) => `${l.label || l.type}: ${l.url}`).join(" | ")}`,
+      );
+    }
+
+    if (dive.inspection) {
+      for (const sec of dive.inspection.sections.slice(0, 3)) {
+        lines.push(`\n#### ${sec.heading}\n${sec.content}`);
+      }
+    } else {
+      lines.push(`- **Summary**: ${c.primary.summary}`);
+      if (dive.inspectError) lines.push(`- _(Deep inspect note: ${dive.inspectError})_`);
+    }
+    lines.push("");
+  }
+
+  if (brief.additionalResults.length > 0) {
+    lines.push("## Other High-Signal Results\n");
+    for (const [i, c] of brief.additionalResults.entries()) {
+      const m = formatMetrics(mergeMetrics(c));
+      const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
+      const meta = [c.primary.kind, c.sources.join("+"), date, m || null]
+        .filter(Boolean)
+        .join(" · ");
+      lines.push(
+        `${brief.deepDives.length + i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${c.primary.summary.slice(0, 220)}`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatRadarOutput(radar: RadarOutput): string {
+  const lines: string[] = [];
+  lines.push(`# Research Radar (${radar.checkedAt.slice(0, 10)})`);
+  if (radar.reports.length === 0) {
+    lines.push(
+      "\nNo saved watch topics yet. Add one with `research watch add \"agent orchestration\"` or pass a topic directly (`research radar \"agent orchestration\"`).",
+    );
+    return lines.join("\n");
+  }
+  lines.push(
+    `Found **${radar.totalNew}** new unseen item(s) across **${radar.reports.length}** topic(s)${radar.markedSeen ? " (marked as seen)" : " (peek mode — not marked seen)"}.`,
+  );
+
+  for (const report of radar.reports) {
+    lines.push(
+      `\n## Watch: "${report.watch.query}" (\`${report.watch.id}\`, domain: ${report.watch.domain}, window: ${report.watch.recency})`,
+    );
+    lines.push(
+      `New: **${report.newClusters.length}** | Already seen: ${report.skippedSeenCount}`,
+    );
+    if (report.newClusters.length === 0) {
+      lines.push("_Nothing new since last check._");
+      continue;
+    }
+    lines.push("");
+    for (const [i, c] of report.newClusters.entries()) {
+      lines.push(formatCluster(c, i));
+      lines.push("");
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatWatchList(watches: WatchTopic[]): string {
+  if (watches.length === 0) {
+    return 'No watched topics yet. Add one with: `research watch add "<query>"`';
+  }
+  const lines = ["# Watched Research Topics\n"];
+  for (const w of watches) {
+    lines.push(
+      `- **${w.query}** (\`${w.id}\`) — domain: ${w.domain}, recency: ${w.recency}${w.includeX ? ", +X" : ""}${w.lastCheckedAt ? `, last checked: ${w.lastCheckedAt.slice(0, 10)}` : ", never checked"}`,
+    );
+  }
   return lines.join("\n");
 }
 

@@ -1,5 +1,6 @@
 import type { AdapterStatus, DomainCategory, SourceAdapter, SourceId } from "../types.js";
 import { ArxivAdapter } from "./arxiv.js";
+import { BlogsAdapter } from "./blogs.js";
 import { BlueskyAdapter } from "./bluesky.js";
 import { DatasetsAdapter } from "./datasets.js";
 import { EuropePmcAdapter } from "./europepmc.js";
@@ -23,6 +24,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "arxiv",
     "openreview",
     "openalex",
+    "blogs",
     "lesswrong",
     "datasets",
     "hackernews",
@@ -36,6 +38,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "arxiv",
     "europepmc",
     "datasets",
+    "blogs",
     "github",
     "stackexchange",
     "huggingface",
@@ -60,6 +63,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
   software: [
     "github",
     "packages",
+    "blogs",
     "hackernews",
     "stackexchange",
     "bluesky",
@@ -72,6 +76,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "arxiv",
     "openreview",
     "openalex",
+    "blogs",
     "datasets",
     "lesswrong",
     "hackernews",
@@ -116,6 +121,7 @@ export class SourceRegistry {
       new LessWrongAdapter(),
       new DatasetsAdapter(),
       new StackExchangeAdapter(),
+      new BlogsAdapter(),
       new HackerNewsAdapter(),
       new BlueskyAdapter(),
       new PackagesAdapter(),

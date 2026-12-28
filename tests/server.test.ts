@@ -60,6 +60,8 @@ describe("MCP server protocol integration", () => {
       "find_related",
       "inspect_artifact",
       "list_sources",
+      "research_brief",
+      "research_radar",
       "research_search",
       "research_trending",
     ]);

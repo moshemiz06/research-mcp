@@ -110,6 +110,224 @@ const STOPWORDS = new Set([
 ]);
 
 /**
+ * Lightweight technical English stemmer so morphological variants match
+ * (`eval`/`evals`/`evaluation`, `orchestrate`/`orchestration`/`orchestrator`,
+ * `agents`/`agentic`, `models`/`modeling`, `fine-tuning`/`finetuned`).
+ */
+export function stemToken(raw: string): string {
+  const w = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (w.length <= 3) return w;
+
+  // Explicit irregular / high-value technical stems
+  if (w.startsWith("orchestrat")) return "orchestr";
+  if (w.startsWith("evaluat") || w === "evals" || w === "eval") return "eval";
+  if (w.startsWith("benchmark")) return "benchmark";
+  if (w.startsWith("agentic") || w === "agents" || w === "agent") return "agent";
+  if (w.startsWith("subagent")) return "subagent";
+  if (w.startsWith("finetun") || w.startsWith("posttrain")) return w.slice(0, 7);
+  if (w.startsWith("optimiz") || w.startsWith("optimis")) return "optim";
+  if (w.startsWith("formaliz")) return "formal";
+  if (w.startsWith("coordinat")) return "coordin";
+  if (w.startsWith("delegat")) return "deleg";
+  if (w.startsWith("quantiz")) return "quantiz";
+  if (w.startsWith("tokeniz")) return "tokeniz";
+  if (w.startsWith("retriev")) return "retriev";
+  if (w.startsWith("generat")) return "generat";
+  if (w.startsWith("reason")) return "reason";
+  if (w.startsWith("compil")) return "compil";
+  if (w.startsWith("pars")) return "pars";
+
+  // General suffix trimming (conservative so short stems stay distinct)
+  let s = w;
+  if (s.length > 6 && s.endsWith("ations")) s = s.slice(0, -6);
+  else if (s.length > 5 && s.endsWith("ation")) s = s.slice(0, -5);
+  else if (s.length > 5 && s.endsWith("izing")) s = s.slice(0, -5);
+  else if (s.length > 5 && s.endsWith("ment")) s = s.slice(0, -4);
+  else if (s.length > 5 && s.endsWith("ness")) s = s.slice(0, -4);
+  else if (s.length > 5 && s.endsWith("ings")) s = s.slice(0, -4);
+  else if (s.length > 5 && s.endsWith("ing")) s = s.slice(0, -3);
+  else if (s.length > 4 && s.endsWith("ies")) s = `${s.slice(0, -3)}y`;
+  else if (s.length > 5 && s.endsWith("ied")) s = `${s.slice(0, -3)}y`;
+  else if (s.length > 5 && s.endsWith("ers")) s = s.slice(0, -3);
+  else if (s.length > 5 && s.endsWith("ed")) s = s.slice(0, -2);
+  else if (s.length > 4 && s.endsWith("es") && !s.endsWith("ses")) s = s.slice(0, -2);
+  else if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss") && !s.endsWith("us") && !s.endsWith("is")) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+export function tokenizeStemmed(text: string): Set<string> {
+  const out = new Set<string>();
+  const rawTokens = text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+  for (const t of rawTokens) {
+    out.add(t);
+    out.add(stemToken(t));
+  }
+  // Also preserve concatenated hyphenated tokens like "fine-tuning" -> "finetun"
+  const hyphenated = text.toLowerCase().match(/[a-z0-9]+-[a-z0-9]+/g) ?? [];
+  for (const h of hyphenated) {
+    const joined = h.replace(/-/g, "");
+    out.add(joined);
+    out.add(stemToken(joined));
+  }
+  return out;
+}
+
+const SYNONYM_GROUPS: string[][] = [
+  ["rl", "reinforcement", "rlhf", "grpo", "ppo", "dpo"],
+  ["eval", "benchmark", "harness", "leaderboard"],
+  ["llm", "languagemodel", "lm"],
+  ["vlm", "multimodal"],
+  ["rag", "retriev"],
+  ["mcp", "modelcontextprotocol"],
+  ["finetun", "posttrain", "lora", "sft"],
+  ["orchestr", "coordin", "deleg", "rout"],
+  ["agent", "subagent", "multiagent"],
+  ["ts", "typescript"],
+  ["js", "javascript"],
+  ["py", "python"],
+  ["rs", "rust"],
+  ["oss", "opensource"],
+  ["ml", "machinelearning"],
+  ["ai", "artificialintelligence"],
+];
+
+const SYNONYM_MAP = new Map<string, string[]>();
+for (const group of SYNONYM_GROUPS) {
+  const expanded = [...new Set(group.flatMap((g) => [g.toLowerCase(), stemToken(g)]))];
+  for (const term of expanded) {
+    SYNONYM_MAP.set(term, expanded);
+  }
+}
+
+const PHRASE_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\breinforcement\s+learning\b/gi, "rl"],
+  [/\b(?:large\s+)?language\s+models?\b/gi, "llm"],
+  [/\bmodel\s+context\s+protocol\b/gi, "mcp"],
+  [/\bfine[-\s]?tun(?:e|ed|ing)\b/gi, "finetun"],
+  [/\bpost[-\s]?train(?:ed|ing)?\b/gi, "posttrain"],
+  [/\bmulti[-\s]?agents?\b/gi, "multiagent"],
+  [/\bsub[-\s]?agents?\b/gi, "subagent"],
+  [/\bopen[-\s]?source\b/gi, "opensource"],
+  [/\bmachine\s+learning\b/gi, "machinelearning"],
+];
+
+/**
+ * Splits a query into concept equivalence groups (stemmed + domain synonyms/acronyms).
+ * Matching any variant in a group satisfies that concept.
+ */
+export function expandQueryConcepts(query: string): Array<Set<string>> {
+  let normalized = query.trim();
+  for (const [pattern, token] of PHRASE_REPLACEMENTS) {
+    normalized = normalized.replace(pattern, ` ${token} `);
+  }
+
+  const rawTokens = normalized
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && !STOPWORDS.has(t));
+
+  const seenCanonical = new Set<string>();
+  const groups: Array<Set<string>> = [];
+
+  for (const tok of rawTokens) {
+    const stem = stemToken(tok);
+    if (seenCanonical.has(stem)) continue;
+    seenCanonical.add(stem);
+
+    const group = new Set<string>([tok, stem]);
+    const syns = SYNONYM_MAP.get(stem);
+    if (syns) {
+      for (const s of syns) group.add(s);
+    }
+    groups.push(group);
+  }
+
+  return groups;
+}
+
+const TITLE_PREFIX_STRIP =
+  /^(?:show hn:|ask hn:|launch hn:|kaggle:|zenodo:|collection:|space:|dataset:|npm:|crate:|pypi:|\[[^\]]+\]\s*)+/i;
+const GENERIC_PREFIX_TOKENS = new Set([
+  "learning",
+  "survey",
+  "review",
+  "toward",
+  "towards",
+  "rethinking",
+  "understanding",
+  "improving",
+  "evaluating",
+  "benchmarking",
+  "scaling",
+  "training",
+  "building",
+  "introducing",
+  "exploring",
+  "analysis",
+  "efficient",
+  "unified",
+  "general",
+  "autonomous",
+  "multi",
+  "agent",
+  "agents",
+  "large",
+  "deep",
+  "open",
+  "how",
+  "why",
+  "what",
+]);
+
+/**
+ * Computes conservative normalized title fingerprints for fuzzy cross-source clustering
+ * (e.g., matching an OpenReview paper with its arXiv preprint, HF entry, or HN thread).
+ */
+export function extractTitleFingerprints(rawTitle: string): {
+  fullTitleKey?: string;
+  namedPrefixKey?: string;
+  significantTokens: Set<string>;
+} {
+  const cleaned = rawTitle
+    .replace(TITLE_PREFIX_STRIP, "")
+    .replace(/\s+—\s+@?\S+.*$/, "") // strip trailing "— @handle" from social posts
+    .trim();
+
+  const words = cleaned
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2 && !STOPWORDS.has(w));
+  const significantTokens = new Set(words.map(stemToken));
+
+  // Full normalized title key (requires >= 4 significant words and >= 22 chars)
+  const joined = words.join(" ");
+  const fullTitleKey = words.length >= 4 && joined.length >= 22 ? `title:${joined}` : undefined;
+
+  // Named project/paper prefix before ":" (e.g., "SkillOrchestra: ...", "MS-Eval: ...", "TANGO: ...")
+  let namedPrefixKey: string | undefined;
+  const colonIdx = cleaned.indexOf(":");
+  if (colonIdx >= 3 && colonIdx <= 32) {
+    const rawPrefix = cleaned.slice(0, colonIdx).trim();
+    const normPrefix = rawPrefix.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const hasDistinctiveShape =
+      /[A-Z]{2,}|[a-z][A-Z]|[-0-9]/.test(rawPrefix) || normPrefix.length >= 8;
+    const prefixWords = rawPrefix.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const isGeneric =
+      prefixWords.length === 1 && GENERIC_PREFIX_TOKENS.has(prefixWords[0]!);
+    if (normPrefix.length >= 4 && prefixWords.length <= 3 && hasDistinctiveShape && !isGeneric) {
+      namedPrefixKey = `name:${normPrefix}`;
+    }
+  }
+
+  return { fullTitleKey, namedPrefixKey, significantTokens };
+}
+
+/**
  * Distills a natural-language research query into tight technical keywords
  * suitable for strict lexical AND search engines (GitHub, arXiv, HN, Bluesky).
  * Preserves already-tight queries and explicit operators (e.g., `stars:>100`).
@@ -118,7 +336,6 @@ export function toLexicalQuery(raw: string, maxTerms = 5): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
 
-  // Preserve explicit GitHub/arXiv operator queries as-is
   if (/\b(?:stars:|language:|topic:|cat:|ti:|au:|all:)/i.test(trimmed)) {
     return trimmed;
   }
@@ -160,7 +377,6 @@ export function relaxLexicalQuery(query: string): string | undefined {
   const terms = lexical.split(/\s+/).filter(Boolean);
   if (terms.length <= 2) return undefined;
 
-  // Prefer longer / more specific technical terms over generic modifiers
   const genericModifiers = new Set([
     "eval",
     "evals",

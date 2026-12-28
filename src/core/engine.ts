@@ -40,6 +40,20 @@ export interface ResearchSearchOutput {
   clusters: ClusteredResult[];
 }
 
+export interface ResearchBriefOutput {
+  query: string;
+  resolvedDomain: Exclude<DomainCategory, "auto">;
+  sourcesQueried: SourceId[];
+  totalArtifacts: number;
+  deepDives: Array<{
+    cluster: ClusteredResult;
+    inspection?: InspectionResult;
+    inspectError?: string;
+  }>;
+  additionalResults: ClusteredResult[];
+  warnings: string[];
+}
+
 export interface TrendingOutput {
   topic?: string;
   clusters: ClusteredResult[];
@@ -258,10 +272,88 @@ export class ResearchEngine {
 
   async inspect(
     target: string,
-    options: { maxChars?: number; includeFullText?: boolean } = {},
+    options: { maxChars?: number; includeFullText?: boolean; path?: string; clean?: boolean } = {},
   ): Promise<InspectionResult> {
-    const cacheKey = `${target.trim()}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}`;
+    const cacheKey = `${target.trim()}::${options.path ?? ""}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}::${options.clean ?? true}`;
     return this.inspectCache.getOrSet(cacheKey, () => inspectArtifact(target, options));
+  }
+
+  /**
+   * Single-call compound dossier: searches across sources, keeps high-signal
+   * clusters, auto-inspects the top 2-4 artifacts in parallel with boilerplate
+   * stripping, and enforces a total character budget.
+   */
+  async brief(params: {
+    query: string;
+    domain?: DomainCategory;
+    sources?: SourceId[];
+    includeX?: boolean;
+    recency?: RecencyWindow;
+    sort?: SortMode;
+    limit?: number;
+    inspectTop?: number;
+    maxChars?: number;
+    filters?: SearchQuery["filters"];
+  }): Promise<ResearchBriefOutput> {
+    const limit = Math.min(Math.max(params.limit ?? 10, 3), 25);
+    const inspectTop = Math.min(Math.max(params.inspectTop ?? 3, 1), 5);
+    const totalBudget = Math.min(Math.max(params.maxChars ?? 12_000, 3000), 30_000);
+    const perInspectBudget = Math.max(1800, Math.floor((totalBudget * 0.72) / inspectTop));
+
+    const searchOut = await this.search({
+      query: params.query,
+      domain: params.domain,
+      sources: params.sources,
+      includeX: params.includeX,
+      recency: params.recency,
+      sort: params.sort,
+      limit,
+      filters: params.filters,
+    });
+
+    const warnings = searchOut.sourceStats
+      .filter((s) => s.warning)
+      .map((s) => `${s.source}: ${s.warning}`);
+
+    const inspectCandidates = searchOut.clusters.slice(0, inspectTop);
+    const additionalResults = searchOut.clusters.slice(inspectTop);
+
+    const deepDives = await Promise.all(
+      inspectCandidates.map(async (cluster) => {
+        // Choose the most inspectable target in the cluster (prefer paper/repo/hf/hn/lesswrong)
+        const target =
+          cluster.primary.id.startsWith("github:") ||
+          cluster.primary.id.startsWith("arxiv:") ||
+          cluster.primary.id.startsWith("hf:") ||
+          cluster.primary.id.startsWith("hn:") ||
+          cluster.primary.id.startsWith("lesswrong:") ||
+          cluster.primary.id.startsWith("openreview:")
+            ? cluster.primary.id
+            : cluster.primary.url;
+        try {
+          const inspection = await this.inspect(target, {
+            maxChars: perInspectBudget,
+            clean: true,
+          });
+          return { cluster, inspection };
+        } catch (err) {
+          return {
+            cluster,
+            inspectError: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }),
+    );
+
+    return {
+      query: searchOut.query,
+      resolvedDomain: searchOut.resolvedDomain,
+      sourcesQueried: searchOut.sourcesQueried,
+      totalArtifacts: searchOut.totalArtifacts,
+      deepDives,
+      additionalResults,
+      warnings,
+    };
   }
 
   async findRelated(target: string, limit = 8): Promise<RelatedOutput> {

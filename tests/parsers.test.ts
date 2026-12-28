@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { parseArxivFeed } from "../src/sources/arxiv.js";
+import { parseFeedXml } from "../src/sources/blogs.js";
 import { reconstructAbstract } from "../src/sources/openalex.js";
 import { inferDomain } from "../src/sources/registry.js";
-import { relaxLexicalQuery, toLexicalQuery } from "../src/utils/query.js";
+import { stripMarkdownBoilerplate } from "../src/utils/http.js";
+import {
+  expandQueryConcepts,
+  relaxLexicalQuery,
+  stemToken,
+  toLexicalQuery,
+} from "../src/utils/query.js";
 
 describe("parsers and domain routing", () => {
   it("parses arXiv Atom XML and extracts embedded GitHub links", () => {
@@ -51,5 +58,29 @@ describe("parsers and domain routing", () => {
     ).toBe("agents orchestration RL skills");
     expect(relaxLexicalQuery("agent orchestration eval benchmark")).toBe("agent orchestration");
     expect(toLexicalQuery("stars:>250 language:rust")).toBe("stars:>250 language:rust");
+  });
+
+  it("stems technical terms and expands synonyms cleanly", () => {
+    expect(stemToken("orchestration")).toBe(stemToken("orchestrating"));
+    expect(stemToken("evals")).toBe(stemToken("evaluation"));
+    const concepts = expandQueryConcepts("RL evals for LLM orchestration");
+    const rlGroup = concepts.find((g) => g.has("rl"));
+    expect(rlGroup?.has("reinforcement")).toBe(true);
+    const evalGroup = concepts.find((g) => g.has("eval"));
+    expect(evalGroup?.has("benchmark")).toBe(true);
+  });
+
+  it("strips Markdown badge walls and parses RSS/Atom blog feeds", () => {
+    const cleaned = stripMarkdownBoilerplate(
+      `<div align="center"><img src="logo.png"/></div>\n[![CI](https://img.shields.io/badge/ci-pass-green)](https://ci)\n# Real Title\nActual technical overview.`,
+    );
+    expect(cleaned).not.toContain("shields.io");
+    expect(cleaned).toContain("# Real Title");
+
+    const rss = `<?xml version="1.0"?><rss version="2.0"><channel><item><title>Building Effective Agents</title><link>https://example.com/agents</link><description><![CDATA[<p>Practical patterns for agent orchestration.</p>]]></description><pubDate>Mon, 01 Dec 2025 00:00:00 GMT</pubDate></item></channel></rss>`;
+    const parsed = parseFeedXml(rss, { name: "Test Blog", url: "https://example.com/rss", tags: ["ai"] });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.title).toBe("Building Effective Agents");
+    expect(parsed[0]!.summary).toContain("Practical patterns");
   });
 });

@@ -6,6 +6,11 @@ import type {
   SourceId,
 } from "../types.js";
 import { dedupeLinks } from "../utils/identifiers.js";
+import {
+  expandQueryConcepts,
+  extractTitleFingerprints,
+  tokenizeStemmed,
+} from "../utils/query.js";
 
 const KIND_PRIORITY: Record<ArtifactKind, number> = {
   paper: 100,
@@ -14,7 +19,7 @@ const KIND_PRIORITY: Record<ArtifactKind, number> = {
   dataset: 85,
   space: 80,
   package: 75,
-  webpage: 60,
+  webpage: 65,
   discussion: 45,
   post: 40,
 };
@@ -28,6 +33,7 @@ const SOURCE_RICHNESS: Record<SourceId, number> = {
   europepmc: 9,
   semanticscholar: 9,
   datasets: 9,
+  blogs: 9,
   lesswrong: 8,
   packages: 8,
   stackexchange: 7,
@@ -43,12 +49,12 @@ function isClusterableKey(key: string): boolean {
     key.startsWith("arxiv:") ||
     key.startsWith("github:") ||
     key.startsWith("doi:") ||
-    key.startsWith("hf:")
+    key.startsWith("hf:") ||
+    key.startsWith("openreview:")
   ) {
     return true;
   }
   if (key.startsWith("url:")) {
-    // Avoid clustering on generic root domains like url:github.com/
     const path = key.slice(4);
     const slashIdx = path.indexOf("/");
     return slashIdx !== -1 && path.length - slashIdx > 2;
@@ -84,29 +90,41 @@ class UnionFind {
   }
 }
 
-function tokenize(text: string): Set<string> {
-  return new Set(
-    text
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 2),
-  );
+function setOverlapCount(a: Set<string>, b: Set<string>): number {
+  let count = 0;
+  for (const item of a) {
+    if (b.has(item)) count += 1;
+  }
+  return count;
 }
 
-function computeQueryOverlap(query: string, artifact: ResearchArtifact): number {
-  const qTokens = tokenize(query);
-  if (qTokens.size === 0) return 0.5;
+function computeQueryOverlap(
+  conceptGroups: Array<Set<string>>,
+  artifact: ResearchArtifact,
+): number {
+  if (conceptGroups.length === 0) return 0.7;
 
-  const titleTokens = tokenize(artifact.title);
-  const bodyTokens = tokenize(`${artifact.summary} ${artifact.tags.join(" ")}`);
+  const titleTokens = tokenizeStemmed(artifact.title);
+  const bodyTokens = tokenizeStemmed(`${artifact.summary} ${artifact.tags.join(" ")}`);
 
-  let titleHits = 0;
-  let bodyHits = 0;
-  for (const t of qTokens) {
-    if (titleTokens.has(t)) titleHits += 1;
-    else if (bodyTokens.has(t)) bodyHits += 1;
+  let score = 0;
+  for (const group of conceptGroups) {
+    let matchedTitle = false;
+    let matchedBody = false;
+    for (const variant of group) {
+      if (titleTokens.has(variant)) {
+        matchedTitle = true;
+        break;
+      }
+      if (!matchedBody && bodyTokens.has(variant)) {
+        matchedBody = true;
+      }
+    }
+    if (matchedTitle) score += 1.0;
+    else if (matchedBody) score += 0.6;
   }
-  return Math.min(1, (titleHits * 1.0 + bodyHits * 0.55) / qTokens.size);
+
+  return Math.min(1, score / conceptGroups.length);
 }
 
 function computeEngagementScore(artifacts: ResearchArtifact[]): number {
@@ -126,7 +144,6 @@ function computeEngagementScore(artifacts: ResearchArtifact[]): number {
     maxLikes = Math.max(maxLikes, a.metrics.likes ?? 0);
   }
 
-  // Soft log scaling so mega-repos don't completely crush fresh niche research
   const score =
     Math.log10(1 + maxStars) * 0.45 +
     Math.log10(1 + maxCitations) * 0.5 +
@@ -167,7 +184,6 @@ function pickPrimaryArtifact(members: ResearchArtifact[]): ResearchArtifact {
     const sourceDiff = SOURCE_RICHNESS[b.source] - SOURCE_RICHNESS[a.source];
     if (sourceDiff !== 0) return sourceDiff;
 
-    // Prefer richer summary
     return b.summary.length - a.summary.length;
   })[0]!;
 }
@@ -179,15 +195,29 @@ function diversityBucket(kind: ArtifactKind): string {
 }
 
 /**
- * Light greedy diversity re-ranking so high-signal repos, models/datasets,
- * papers, and community discussions all surface instead of one bucket
- * crowding out the rest.
+ * Light greedy diversity re-ranking with a relevance gate:
+ * only clusters meeting the relevance bar receive diversity relief,
+ * preventing weak/tangential items from jumping ahead of strong hits.
  */
-function diversifyClusters(sorted: ClusteredResult[], limit?: number): ClusteredResult[] {
-  const remaining = [...sorted];
+function diversifyClusters(
+  sorted: ClusteredResult[],
+  options: { limit?: number; hasQuery: boolean },
+): ClusteredResult[] {
+  // Apply relevance floor when a search query is present
+  const RELEVANCE_FLOOR = 0.28;
+  let pool = sorted;
+  if (options.hasQuery) {
+    const aboveFloor = sorted.filter(
+      (c) => c.relevance >= RELEVANCE_FLOOR || (c.sources.length >= 2 && c.relevance >= 0.18),
+    );
+    const nonZero = sorted.filter((c) => c.relevance >= 0.15);
+    pool = aboveFloor.length > 0 ? aboveFloor : nonZero.length > 0 ? nonZero : sorted;
+  }
+
+  const remaining = [...pool];
   const selected: ClusteredResult[] = [];
   const bucketCounts = new Map<string, number>();
-  const targetCount = limit ? Math.min(limit, remaining.length) : remaining.length;
+  const targetCount = options.limit ? Math.min(options.limit, remaining.length) : remaining.length;
 
   while (selected.length < targetCount && remaining.length > 0) {
     let bestIdx = 0;
@@ -197,7 +227,14 @@ function diversifyClusters(sorted: ClusteredResult[], limit?: number): Clustered
       const candidate = remaining[i]!;
       const bucket = diversityBucket(candidate.primary.kind);
       const count = bucketCounts.get(bucket) ?? 0;
-      const adjusted = candidate.score / (1 + count * 0.22);
+
+      // Only grant diversity boost when candidate is solidly relevant
+      const qualityMultiplier =
+        !options.hasQuery || candidate.relevance >= 0.42 || candidate.sources.length >= 2
+          ? 1.0
+          : 0.72;
+      const adjusted = (candidate.score * qualityMultiplier) / (1 + count * 0.2);
+
       if (adjusted > bestAdjusted) {
         bestAdjusted = adjusted;
         bestIdx = i;
@@ -225,6 +262,8 @@ export function clusterAndRankArtifacts(
 ): ClusteredResult[] {
   if (artifacts.length === 0) return [];
   const nowMs = options.nowMs ?? Date.now();
+  const conceptGroups = expandQueryConcepts(options.query);
+  const hasQuery = conceptGroups.length > 0;
 
   // Step 1: exact dedupe by artifact.id
   const unique: ResearchArtifact[] = [];
@@ -252,6 +291,57 @@ export function clusterAndRankArtifacts(
     }
   }
 
+  // Step 2b: fuzzy normalized-title & distinctive project-name clustering
+  const fingerprints = unique.map((a) => extractTitleFingerprints(a.title));
+  const fullTitleMap = new Map<string, number>();
+  const prefixMap = new Map<string, number[]>();
+
+  for (let i = 0; i < unique.length; i++) {
+    const fp = fingerprints[i]!;
+    if (fp.fullTitleKey) {
+      const existing = fullTitleMap.get(fp.fullTitleKey);
+      if (existing !== undefined) {
+        uf.union(existing, i);
+      } else {
+        fullTitleMap.set(fp.fullTitleKey, i);
+      }
+    }
+    if (fp.namedPrefixKey) {
+      const list = prefixMap.get(fp.namedPrefixKey);
+      if (list) {
+        for (const otherIdx of list) {
+          // Require >= 2 overlapping significant title/context tokens to avoid false merges
+          const overlap = setOverlapCount(
+            fp.significantTokens,
+            fingerprints[otherIdx]!.significantTokens,
+          );
+          if (overlap >= 2) {
+            uf.union(otherIdx, i);
+          }
+        }
+        list.push(i);
+      } else {
+        prefixMap.set(fp.namedPrefixKey, [i]);
+      }
+    }
+  }
+
+  // Also link a GitHub repo (`owner/proj`) to a paper/post whose distinctive prefix matches `proj`
+  for (let i = 0; i < unique.length; i++) {
+    const art = unique[i]!;
+    if (art.kind !== "repo") continue;
+    const repoName = art.title.split("/")[1]?.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!repoName || repoName.length < 5) continue;
+    const matches = prefixMap.get(`name:${repoName}`);
+    if (!matches) continue;
+    const repoTokens = tokenizeStemmed(`${art.title} ${art.summary}`);
+    for (const otherIdx of matches) {
+      if (setOverlapCount(repoTokens, fingerprints[otherIdx]!.significantTokens) >= 2) {
+        uf.union(otherIdx, i);
+      }
+    }
+  }
+
   const groups = new Map<number, ResearchArtifact[]>();
   for (let i = 0; i < unique.length; i++) {
     const root = uf.find(i);
@@ -271,16 +361,16 @@ export function clusterAndRankArtifacts(
 
     const bestSourceRank = Math.min(...members.map((m) => m.sourceRank ?? 5));
     const rankSignal = 1 / (1 + bestSourceRank * 0.3);
-    const overlapSignal = Math.max(...members.map((m) => computeQueryOverlap(options.query, m)));
+    const relevance = Math.max(...members.map((m) => computeQueryOverlap(conceptGroups, m)));
     const engagementSignal = computeEngagementScore(members);
     const recencySignal = computeRecencyScore(members, nowMs);
-    const crossSourceBonus = Math.min(2.2, (sources.length - 1) * 0.95);
+    const crossSourceBonus = Math.min(2.4, (sources.length - 1) * 1.0);
 
     let score: number;
     if (options.sort === "recent") {
       score =
         recencySignal * 3.8 +
-        overlapSignal * 2.2 +
+        relevance * 2.5 +
         crossSourceBonus * 1.1 +
         rankSignal * 1.0 +
         engagementSignal * 0.35;
@@ -288,14 +378,14 @@ export function clusterAndRankArtifacts(
       score =
         engagementSignal * 2.2 +
         crossSourceBonus * 1.5 +
-        overlapSignal * 1.8 +
+        relevance * 2.1 +
         rankSignal * 0.9 +
         recencySignal * 0.5;
     } else {
       score =
-        overlapSignal * 3.0 +
-        rankSignal * 2.0 +
-        crossSourceBonus * 1.4 +
+        relevance * 3.4 +
+        rankSignal * 1.9 +
+        crossSourceBonus * 1.45 +
         engagementSignal * 0.75 +
         recencySignal * 0.7;
     }
@@ -306,10 +396,11 @@ export function clusterAndRankArtifacts(
       sources,
       canonicalKeys,
       allLinks,
+      relevance: Math.round(relevance * 100) / 100,
       score: Math.round(score * 100) / 100,
     });
   }
 
   clusters.sort((a, b) => b.score - a.score);
-  return diversifyClusters(clusters, options.limit);
+  return diversifyClusters(clusters, { limit: options.limit, hasQuery });
 }

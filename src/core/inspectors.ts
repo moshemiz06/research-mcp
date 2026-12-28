@@ -1,5 +1,13 @@
+import { extractText } from "unpdf";
 import type { ArtifactLink, InspectionResult } from "../types.js";
-import { fetchJson, fetchText, stripHtml, truncateText } from "../utils/http.js";
+import {
+  USER_AGENT,
+  fetchJson,
+  fetchText,
+  stripHtml,
+  stripMarkdownBoilerplate,
+  truncateText,
+} from "../utils/http.js";
 import {
   classifyUrl,
   dedupeLinks,
@@ -15,6 +23,33 @@ import {
   type OpenAlexWork,
 } from "../sources/openalex.js";
 import type { OpenReviewNote } from "../sources/openreview.js";
+
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
+
+async function extractPdfTextFromUrl(pdfUrl: string, maxChars: number): Promise<string> {
+  const res = await fetch(pdfUrl, {
+    headers: { "user-agent": USER_AGENT, accept: "application/pdf, */*;q=0.5" },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} fetching PDF ${pdfUrl}`);
+  }
+  const lenHeader = Number(res.headers.get("content-length") ?? "0");
+  if (lenHeader > MAX_PDF_BYTES) {
+    throw new Error(`PDF exceeds 15MB limit (${Math.round(lenHeader / 1024 / 1024)}MB)`);
+  }
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > MAX_PDF_BYTES) {
+    throw new Error(`PDF exceeds 15MB limit`);
+  }
+  const { text } = await extractText(buf, { mergePages: true });
+  const cleaned = String(text ?? "")
+    .replace(/\r/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return truncateText(cleaned, maxChars);
+}
 
 interface GithubRepoDetail {
   full_name: string;
@@ -41,7 +76,12 @@ interface GithubReadmeResponse {
 
 interface GithubContentItem {
   name: string;
+  path?: string;
   type: "file" | "dir" | string;
+  size?: number;
+  content?: string;
+  encoding?: string;
+  html_url?: string;
 }
 
 interface GithubRelease {
@@ -52,9 +92,109 @@ interface GithubRelease {
   html_url?: string;
 }
 
-async function inspectGithubRepo(slug: string, maxChars: number): Promise<InspectionResult> {
+async function inspectGithubRepo(
+  slug: string,
+  maxChars: number,
+  options: { path?: string; clean?: boolean } = {},
+): Promise<InspectionResult> {
   const headers = await githubHeaders();
   const baseUrl = `https://api.github.com/repos/${slug}`;
+  const cleanPath = options.path?.replace(/^\/+|\/+$/g, "");
+
+  if (cleanPath) {
+    const encodedPath = cleanPath
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    const [repoRes, targetRes] = await Promise.allSettled([
+      fetchJson<GithubRepoDetail>(baseUrl, { headers }),
+      fetchJson<GithubContentItem | GithubContentItem[]>(`${baseUrl}/contents/${encodedPath}`, {
+        headers,
+      }),
+    ]);
+
+    if (targetRes.status === "rejected") {
+      throw new Error(
+        `Could not load path "${cleanPath}" in GitHub repo ${slug}: ${String(targetRes.reason)}`,
+      );
+    }
+
+    const r = repoRes.status === "fulfilled" ? repoRes.value : undefined;
+    const item = targetRes.value;
+    const sections: Array<{ heading: string; content: string }> = [];
+    const links: ArtifactLink[] = [
+      { type: "github", url: `https://github.com/${slug}`, canonicalKey: `github:${slug}` },
+    ];
+    const canonicalKeys = new Set<string>([`github:${slug}`]);
+
+    if (Array.isArray(item)) {
+      const listing = item
+        .slice(0, 80)
+        .map(
+          (entry) =>
+            `${entry.type === "dir" ? "📁" : "📄"} ${entry.name}${entry.type === "file" && entry.size !== undefined ? ` (${entry.size} B)` : ""}`,
+        )
+        .join("\n");
+      sections.push({ heading: `Directory: ${cleanPath}/ (${item.length} entries)`, content: listing });
+
+      // Automatically preview a README inside the directory if present
+      const readmeEntry = item.find((e) => e.type === "file" && /^readme(\.md|\.rst|\.txt)?$/i.test(e.name));
+      if (readmeEntry?.path) {
+        const subReadme = await fetchJson<GithubContentItem>(
+          `${baseUrl}/contents/${readmeEntry.path.split("/").map(encodeURIComponent).join("/")}`,
+          { headers },
+        ).catch(() => undefined);
+        if (subReadme?.content) {
+          const decoded =
+            subReadme.encoding === "base64"
+              ? Buffer.from(subReadme.content, "base64").toString("utf8")
+              : subReadme.content;
+          const text = options.clean ? stripMarkdownBoilerplate(decoded) : decoded;
+          sections.push({
+            heading: `${cleanPath}/${readmeEntry.name}`,
+            content: truncateText(text, maxChars),
+          });
+        }
+      }
+    } else {
+      const decoded =
+        item.content && item.encoding === "base64"
+          ? Buffer.from(item.content, "base64").toString("utf8")
+          : (item.content ?? "");
+      if (decoded) {
+        const extracted = extractLinksAndKeysFromText(decoded.slice(0, 20_000));
+        links.push(...extracted.links);
+        for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+        const text =
+          options.clean && /\.md$/i.test(item.name) ? stripMarkdownBoilerplate(decoded) : decoded;
+        sections.push({
+          heading: `File: ${cleanPath}${item.size !== undefined ? ` (${item.size} B)` : ""}`,
+          content: truncateText(text, maxChars),
+        });
+      }
+    }
+
+    const branch = r?.default_branch || "main";
+    const targetUrl = Array.isArray(item)
+      ? `https://github.com/${slug}/tree/${branch}/${cleanPath}`
+      : (item.html_url || `https://github.com/${slug}/blob/${branch}/${cleanPath}`);
+
+    return {
+      target: `github:${slug}/${cleanPath}`,
+      kind: "repo",
+      source: "github",
+      title: `${r?.full_name || slug} — ${cleanPath}`,
+      url: targetUrl,
+      summary: r?.description ?? undefined,
+      authors: r?.owner?.login ? [r.owner.login] : [],
+      updatedAt: r?.pushed_at,
+      metrics: r ? { stars: r.stargazers_count, forks: r.forks_count } : undefined,
+      tags: r ? [...(r.language ? [r.language] : []), ...(r.topics ?? [])] : [],
+      links: dedupeLinks(links),
+      canonicalKeys: [...canonicalKeys],
+      sections,
+    };
+  }
 
   const [repo, readmeRes, treeRes, releaseRes] = await Promise.allSettled([
     fetchJson<GithubRepoDetail>(baseUrl, { headers }),
@@ -106,9 +246,10 @@ async function inspectGithubRepo(slug: string, maxChars: number): Promise<Inspec
     const extracted = extractLinksAndKeysFromText(decoded);
     links.push(...extracted.links);
     for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+    const cleaned = options.clean ? stripMarkdownBoilerplate(decoded) : decoded;
     sections.push({
       heading: readmeRes.value.name || "README",
-      content: truncateText(decoded, maxChars),
+      content: truncateText(cleaned, maxChars),
     });
   }
 
@@ -274,17 +415,36 @@ async function inspectArxivPaper(
     sections.push({ heading: "Author Comment", content: String(arxivPaper.meta.comment) });
   }
 
-  if (includeFullText && htmlRes.status === "fulfilled" && htmlRes.value) {
-    const mainMatch = htmlRes.value.match(/<article[\s\S]*?<\/article>/i);
-    const cleaned = stripHtml(mainMatch?.[0] ?? htmlRes.value);
-    if (cleaned.length > 200) {
-      const extracted = extractLinksAndKeysFromText(cleaned.slice(0, 25_000));
-      links.push(...extracted.links);
-      for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
-      sections.push({
-        heading: "Paper HTML Excerpt",
-        content: truncateText(cleaned, maxChars),
-      });
+  if (includeFullText) {
+    let addedFullText = false;
+    if (htmlRes.status === "fulfilled" && htmlRes.value) {
+      const mainMatch = htmlRes.value.match(/<article[\s\S]*?<\/article>/i);
+      const cleaned = stripHtml(mainMatch?.[0] ?? htmlRes.value);
+      if (cleaned.length > 200) {
+        const extracted = extractLinksAndKeysFromText(cleaned.slice(0, 25_000));
+        links.push(...extracted.links);
+        for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+        sections.push({
+          heading: "Paper HTML Excerpt",
+          content: truncateText(cleaned, maxChars),
+        });
+        addedFullText = true;
+      }
+    }
+    if (!addedFullText) {
+      const pdfText = await extractPdfTextFromUrl(
+        `https://arxiv.org/pdf/${encodeURIComponent(arxivId)}.pdf`,
+        maxChars,
+      ).catch(() => "");
+      if (pdfText.length > 200) {
+        const extracted = extractLinksAndKeysFromText(pdfText.slice(0, 20_000));
+        links.push(...extracted.links);
+        for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+        sections.push({
+          heading: "Paper PDF Excerpt",
+          content: pdfText,
+        });
+      }
     }
   }
 
@@ -832,11 +992,12 @@ async function inspectPypiPackage(pkgName: string, maxChars: number): Promise<In
 
 export async function inspectArtifact(
   target: string,
-  options: { maxChars?: number; includeFullText?: boolean } = {},
+  options: { maxChars?: number; includeFullText?: boolean; path?: string; clean?: boolean } = {},
 ): Promise<InspectionResult> {
   const trimmed = target.trim();
   const maxChars = Math.min(Math.max(options.maxChars ?? 8000, 1000), 25_000);
   const includeFullText = options.includeFullText ?? false;
+  const clean = options.clean ?? true;
 
   // 1. Hacker News
   const hnMatch = trimmed.match(/^(?:hn:|https?:\/\/news\.ycombinator\.com\/item\?id=)(\d+)/i);
@@ -868,10 +1029,20 @@ export async function inspectArtifact(
     return inspectPypiPackage(pypiMatch[1], maxChars);
   }
 
-  // 2. GitHub repo
+  // 2. GitHub repo (supports optional inline /blob/branch/path, /tree/branch/path, github:owner/repo/path, or --path)
   if (/^(?:github:|https?:\/\/(?:www\.)?github\.com\/)/i.test(trimmed)) {
     const slug = normalizeGithubRepo(trimmed);
-    if (slug) return inspectGithubRepo(slug, maxChars);
+    if (slug) {
+      let inlinePath = options.path;
+      if (!inlinePath) {
+        const urlPathMatch = trimmed.match(
+          /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(?:blob|tree)\/[^/]+\/(.+)$/i,
+        );
+        const prefixPathMatch = trimmed.match(/^github:[^/]+\/[^/]+\/(.+)$/i);
+        inlinePath = urlPathMatch?.[1] || prefixPathMatch?.[1];
+      }
+      return inspectGithubRepo(slug, maxChars, { path: inlinePath, clean });
+    }
   }
 
   // 3. Hugging Face paper -> inspect as arXiv paper (which merges HF + arXiv + OpenAlex)
@@ -920,7 +1091,25 @@ export async function inspectArtifact(
     return inspectHuggingFaceEntity("model", hfModelUrl[1], maxChars);
   }
 
-  // 6. Generic URL
+  // 6. Direct PDF URL
+  if (/^https?:\/\/.*\.pdf(?:$|[?#])/i.test(trimmed)) {
+    const pdfText = await extractPdfTextFromUrl(trimmed, maxChars);
+    const extracted = extractLinksAndKeysFromText(pdfText.slice(0, 20_000));
+    const classified = classifyUrl(trimmed);
+    return {
+      target: trimmed,
+      kind: "paper",
+      source: "web",
+      title: trimmed.split("/").pop() || "PDF Document",
+      url: trimmed,
+      summary: truncateText(pdfText, 350),
+      links: dedupeLinks([classified.link, ...extracted.links]),
+      canonicalKeys: [...new Set([...classified.canonicalKeys, ...extracted.canonicalKeys])],
+      sections: [{ heading: "PDF Text Excerpt", content: pdfText }],
+    };
+  }
+
+  // 7. Generic URL
   if (/^https?:\/\//i.test(trimmed)) {
     return inspectGenericWebpage(trimmed, maxChars);
   }
@@ -928,7 +1117,7 @@ export async function inspectArtifact(
   // 7. Bare owner/repo shorthand
   if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) {
     const slug = normalizeGithubRepo(trimmed);
-    if (slug) return inspectGithubRepo(slug, maxChars);
+    if (slug) return inspectGithubRepo(slug, maxChars, { path: options.path, clean });
   }
 
   throw new Error(
