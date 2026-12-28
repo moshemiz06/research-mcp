@@ -521,36 +521,52 @@ const check = await page.evaluate(() => {
 });
 if (check.blocked) return { blocked: check.blocked, answer: '', urls: [] };
 
-// grok.com uses a visible ProseMirror contenteditable div (and keeps an empty hidden textarea)
-const inputSel = '[contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], [aria-label*="Grok"][contenteditable="true"], textarea';
+// x.com/i/grok uses div[role="textbox"][aria-label="Ask anything"]; grok.com uses ProseMirror contenteditable
+const inputSel = '[role="textbox"][aria-label="Ask anything"], [contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], [aria-label*="Grok"][contenteditable="true"], textarea';
 try {
-  await page.waitForSelector(inputSel, { timeout: 8000 });
+  await page.waitForSelector(inputSel, { timeout: 10000 });
 } catch {
   return { blocked: 'Could not find Grok chat input on ' + ${JSON.stringify(grokUrl)}, answer: '', urls: [] };
 }
 
 await page.click(inputSel);
 await page.fill(inputSel, ${JSON.stringify(prompt)});
-await new Promise(r => setTimeout(r, 300));
+await new Promise(r => setTimeout(r, 400));
 await page.press(inputSel, 'Enter');
 
 const extractResponse = (tailAnchor) => {
-  const filterUrl = (h) =>
-    /^https?:\\/\\//i.test(h) &&
-    !/grok\\.com\\/(?:$|\\?|sign|login|privacy|terms)|x\\.com\\/(?:home|explore|i\\/grok|tos|privacy)/i.test(h);
+  const resolveUrl = (h) => {
+    if (!h) return '';
+    if (h.startsWith('/')) {
+      // Keep X status / profile links found inside Grok citations, ignore app chrome
+      if (/^\\/[A-Za-z0-9_]+\\/status\\/\\d+/i.test(h)) return 'https://x.com' + h;
+      return '';
+    }
+    if (!/^https?:\\/\\//i.test(h)) return '';
+    if (/grok\\.com\\/(?:$|\\?|sign|login|privacy|terms)|x\\.com\\/(?:home|explore|i\\/|tos|privacy|notifications|messages|settings|compose)/i.test(h)) {
+      return '';
+    }
+    return h;
+  };
 
-  // Check if a verification, sign-up wall, or rate-limit banner appeared after submit
   const body = document.body?.innerText || '';
   if (/verify you are human|captcha|turnstile|cloudflare/i.test(body.slice(0, 1200))) {
-    return { blocked: 'Grok presented a human verification challenge; stopped without bypassing.', after: '', urls: [] };
+    return { blocked: 'Grok presented a human verification challenge; stopped without bypassing.', stillSearching: false, after: '', urls: [] };
   }
   if (/sign up to continue|sign in to continue|create your account/i.test(body.slice(0, 1800))) {
     return {
       blocked: 'Grok requires a signed-in account in Ardia. Sign in once at x.com (or set RESEARCH_MCP_GROK_URL=https://grok.com) in Ardia, then re-run --with-x.',
+      stillSearching: false,
       after: '',
       urls: [],
     };
   }
+
+  const cleanText = (raw) =>
+    raw
+      .replace(/\\n+Ask anything[\\s\\S]*$/i, '')
+      .replace(/^(?:Searched?\\s+(?:X|the web|for)[^\\n]*|Searching\\s+(?:X|the web|for)[^\\n]*|Thought for [^\\n]*|Thinking[^\\n]*|x\\.com|\\d+\\s+posts?|\\s)+/gim, '')
+      .trim();
 
   // Prefer explicit markdown / response container elements if present
   const respNodes = Array.from(
@@ -562,34 +578,35 @@ const extractResponse = (tailAnchor) => {
 
   if (respNodes.length > 0) {
     const lastNode = respNodes[respNodes.length - 1];
-    const text = (lastNode.innerText || '').trim();
+    const raw = (lastNode.innerText || '').trim();
+    const stillSearching = /^Searching\\s+/im.test(raw);
+    const text = cleanText(raw);
     const urls = Array.from(lastNode.querySelectorAll('a[href]'))
-      .map((a) => a.getAttribute('href') || '')
-      .filter(filterUrl);
-    return { blocked: null, after: text, urls: Array.from(new Set(urls)) };
+      .map((a) => resolveUrl(a.getAttribute('href') || ''))
+      .filter(Boolean);
+    return { blocked: null, stillSearching, after: text, urls: Array.from(new Set(urls)) };
   }
 
   // Fallback: take only text strictly AFTER the END of the submitted prompt
   const idx = body.lastIndexOf(tailAnchor);
-  if (idx < 0) return { blocked: null, after: '', urls: [] };
-  const after = body
-    .slice(idx + tailAnchor.length)
-    .replace(/^(?:Thinking|Searching|Thought for \\d+s|\\s)+/i, '')
-    .trim();
+  if (idx < 0) return { blocked: null, stillSearching: true, after: '', urls: [] };
+  const rawAfter = body.slice(idx + tailAnchor.length).replace(/\\n+Ask anything[\\s\\S]*$/i, '');
+  const stillSearching = /Searching\\s+(?:X|the web|for)/i.test(rawAfter);
+  const after = cleanText(rawAfter);
   const urls = Array.from(document.querySelectorAll('main a[href], article a[href]'))
-    .map((a) => a.getAttribute('href') || '')
-    .filter(filterUrl);
-  return { blocked: null, after, urls: Array.from(new Set(urls)) };
+    .map((a) => resolveUrl(a.getAttribute('href') || ''))
+    .filter(Boolean);
+  return { blocked: null, stillSearching, after, urls: Array.from(new Set(urls)) };
 };
 
 let lastText = '';
 let stableTicks = 0;
 const start = Date.now();
-while (Date.now() - start < 32000) {
-  await new Promise(r => setTimeout(r, 1500));
+while (Date.now() - start < 45000) {
+  await new Promise(r => setTimeout(r, 2000));
   const snap = await page.evaluate(extractResponse, ${JSON.stringify(promptTailAnchor)});
   if (snap.blocked) return { blocked: snap.blocked, answer: '', urls: [] };
-  if (snap.after.length > 80) {
+  if (!snap.stillSearching && snap.after.length > 100) {
     if (snap.after === lastText) {
       stableTicks += 1;
       if (stableTicks >= 2) {
@@ -620,7 +637,7 @@ return { answer: finalSnap.after, urls: finalSnap.urls };
 
     const { stdout } = await execFileAsync("ardia", ["browse", "script", "--json", script], {
       cwd: sessionDir,
-      timeout: 55_000,
+      timeout: 75_000,
     });
 
     const out = unwrapArdiaJson<ArdiaGrokOutput>(stdout);
@@ -642,19 +659,21 @@ return { answer: finalSnap.after, urls: finalSnap.urls };
       return [];
     }
 
+    const id = `x:ardia-grok:${Date.now()}`;
     return [
       {
-        id: `x:ardia-grok:${Date.now()}`,
+        id,
         kind: "post",
         source: "x",
         title: `Grok X-search synthesis: ${query.query}`,
         url: out.urls?.[0] || grokUrl,
-        summary: truncateText(answer || "Grok X synthesis", 1400),
+        summary: truncateText(answer || "Grok X synthesis", 2800),
         authors: ["Grok (via Ardia)"],
         metrics: {},
         tags: ["x", "grok"],
         links: dedupeLinks(links),
-        canonicalKeys: extracted.canonicalKeys,
+        // Keep extracted URLs in `links` only so a multi-finding Grok synthesis doesn't fuse unrelated papers into one cluster
+        canonicalKeys: [id],
         sourceRank: 0,
         meta: { backend: "ardia-grok", grokUrl },
       },

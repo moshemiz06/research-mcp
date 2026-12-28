@@ -17,6 +17,10 @@ research inspect <id-or-url> [--path dir/or/file] [--full] [--max-chars 12000]
 research related <id-or-url> [--limit 8]
 research watch <add|list|rm> ["<query>"] [--domain ...] [--recency week|month]
 research radar [topic] [--peek]
+research save <url-or-id> [note...] [--tag a,b] [--project name]
+research saved [query] [--tag a] [--project name] [--origin manual|github_star|x_bookmark]
+research unsave <id-or-url>
+research sync-bookmarks [--github] [--x]
 research sources
 ```
 

@@ -1,5 +1,12 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import {
+  removeBookmark,
+  saveBookmark,
+  searchBookmarks,
+  syncBookmarks,
+  type BookmarkOrigin,
+} from "./core/bookmarks.js";
 import { ResearchEngine } from "./core/engine.js";
 import { addWatch, loadRadarState, removeWatch, runRadar } from "./core/radar.js";
 import {
@@ -7,8 +14,12 @@ import {
   formatInspectionOutput,
   formatRadarOutput,
   formatRelatedOutput,
+  formatRemoveBookmarkOutput,
+  formatSaveBookmarkOutput,
+  formatSearchBookmarksOutput,
   formatSearchOutput,
   formatSourcesOutput,
+  formatSyncBookmarksOutput,
   formatTrendingOutput,
   formatWatchList,
 } from "./format.js";
@@ -18,6 +29,7 @@ import type { DomainCategory, RecencyWindow, SortMode, SourceId } from "./types.
 interface ParsedArgs {
   positionals: string[];
   values: Map<string, string>;
+  multiValues: Map<string, string[]>;
   flags: Set<string>;
 }
 
@@ -40,6 +52,11 @@ const VALUE_FLAGS = new Set([
   "--path",
   "-p",
   "--inspect-top",
+  "--note",
+  "--tag",
+  "--tags",
+  "--project",
+  "--origin",
 ]);
 
 const VALID_DOMAINS = new Set<DomainCategory>(["auto", "ai", "science", "math", "software", "general"]);
@@ -68,7 +85,15 @@ const VALID_SOURCES = new Set<SourceId>([
 function parseArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
   const values = new Map<string, string>();
+  const multiValues = new Map<string, string[]>();
   const flags = new Set<string>();
+
+  const recordValue = (k: string, v: string) => {
+    values.set(k, v);
+    const list = multiValues.get(k);
+    if (list) list.push(v);
+    else multiValues.set(k, [v]);
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -81,7 +106,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       const k = arg.slice(0, eqIdx);
       const v = arg.slice(eqIdx + 1);
       if (!v) throw new Error(`Flag "${k}" requires a non-empty value.`);
-      values.set(k, v);
+      recordValue(k, v);
       continue;
     }
     if (VALUE_FLAGS.has(arg)) {
@@ -89,7 +114,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       if (next === undefined || next.startsWith("-")) {
         throw new Error(`Flag "${arg}" requires a value.`);
       }
-      values.set(arg, next);
+      recordValue(arg, next);
       i += 1;
       continue;
     }
@@ -99,7 +124,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     }
     positionals.push(arg);
   }
-  return { positionals, values, flags };
+  return { positionals, values, multiValues, flags };
 }
 
 function parseDomain(raw?: string): DomainCategory {
@@ -158,6 +183,17 @@ function getVal(parsed: ParsedArgs, ...keys: string[]): string | undefined {
   return undefined;
 }
 
+function getTags(parsed: ParsedArgs): string[] {
+  const raw = [
+    ...(parsed.multiValues.get("--tag") ?? []),
+    ...(parsed.multiValues.get("--tags") ?? []),
+  ];
+  return raw
+    .flatMap((entry) => entry.split(","))
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
 const HELP_TEXT = `research — Autonomous multi-source research CLI & MCP server
 
 Commands:
@@ -172,6 +208,10 @@ Commands:
   research related <id-or-url> [options] Citation/reference graph, linked code, discussions & similar repos
   research watch <add|list|rm> [...]     Manage saved topic watches for incremental radar sweeps
   research radar [topic] [--peek]        Show ONLY new unseen items since your last check
+  research save <url-or-id> [note...]    Save & enrich a bookmark/idea (--tag, --project, --no-enrich)
+  research saved [query] [options]       Search or list saved bookmarks (alias: bookmarks)
+  research unsave <id-or-url>            Remove a saved bookmark
+  research sync-bookmarks [options]      Sync GitHub stars (--github) and/or X bookmarks (--x)
   research sources [--json]              List all sources, auth/backend status, and setup hints
   research mcp                           Start the MCP server over stdio (same as \`research-mcp\`)
 
@@ -179,6 +219,7 @@ Common options:
   -d, --domain <auto|ai|science|math|software|general>
   -s, --sources <a,b,...>                Explicit source IDs (e.g. github,blogs,openreview,datasets,x)
   --with-x                               Include X/Twitter (via local Ardia Grok or XAI_API_KEY)
+  --no-saved                             (search/brief) Skip surfacing matching saved bookmarks
   -r, --recency <day|week|month|year|any>
   --sort <relevance|recent|popular>
   -n, --limit <1-30>
@@ -187,6 +228,12 @@ Common options:
   --full                                 (inspect) Fetch arXiv HTML or PDF full-text excerpt
   --max-chars <N>                        Max chars budget (inspect default: 8000; brief default: 12000)
   --peek                                 (radar) Preview unseen items without marking them as seen
+  --note "<text>"                        (save) Human note explaining why this item was saved
+  --tag, --tags <a,b>                    (save/saved) Add or filter by tag(s)
+  --project <name>                       (save/saved) Associate or filter by project
+  --origin <manual|github_star|x_bookmark> (saved) Filter saved bookmarks by origin
+  --no-enrich                            (save) Save without running inspect_artifact enrichment
+  --github / --x                         (sync-bookmarks) Choose sync sources (defaults to --github)
   --lang <language>                      GitHub language filter (e.g. python, rust, typescript)
   --cat <arxivCategory>                  arXiv category filter (e.g. cs.AI, math.NT)
   --x-handles <@a,@b>                    Focus X search on specific handles
@@ -230,6 +277,7 @@ export async function runCli(argv: string[]): Promise<void> {
       domain: parseDomain(getVal(parsed, "--domain", "-d")),
       sources: parseSources(getVal(parsed, "--sources", "-s")),
       includeX: parsed.flags.has("--with-x"),
+      includeSaved: !parsed.flags.has("--no-saved"),
       recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
       sort: parseSort(getVal(parsed, "--sort")),
       limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 10),
@@ -261,6 +309,7 @@ export async function runCli(argv: string[]): Promise<void> {
       domain: parseDomain(getVal(parsed, "--domain", "-d")),
       sources: parseSources(getVal(parsed, "--sources", "-s")),
       includeX: parsed.flags.has("--with-x"),
+      includeSaved: !parsed.flags.has("--no-saved"),
       recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
       sort: parseSort(getVal(parsed, "--sort")),
       limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
@@ -364,6 +413,86 @@ export async function runCli(argv: string[]): Promise<void> {
       markSeen: !parsed.flags.has("--peek"),
     });
     console.log(asJson ? JSON.stringify(output, null, 2) : formatRadarOutput(output));
+    return;
+  }
+
+  if (cmd === "save") {
+    const target = parsed.positionals[0];
+    if (!target) {
+      console.error(
+        'Usage: research save <url-or-id> [note...] [--note "..."] [--tag t1,t2] [--project name] [--no-enrich] [--json]',
+      );
+      process.exit(1);
+    }
+    const positionalNote = parsed.positionals.slice(1).join(" ").trim();
+    const flagNote = getVal(parsed, "--note")?.trim();
+    const note = [flagNote, positionalNote].filter(Boolean).join(" ").trim() || undefined;
+    const tags = getTags(parsed);
+    const result = await saveBookmark(target, {
+      note,
+      tags: tags.length > 0 ? tags : undefined,
+      project: getVal(parsed, "--project"),
+      enrich: !parsed.flags.has("--no-enrich"),
+    });
+    console.log(asJson ? JSON.stringify(result, null, 2) : formatSaveBookmarkOutput(result));
+    return;
+  }
+
+  if (cmd === "saved" || cmd === "bookmarks") {
+    const query = parsed.positionals.join(" ").trim() || undefined;
+    const tags = getTags(parsed);
+    const rawOrigin = getVal(parsed, "--origin");
+    const origin =
+      rawOrigin === "manual" || rawOrigin === "github_star" || rawOrigin === "x_bookmark"
+        ? (rawOrigin as BookmarkOrigin)
+        : undefined;
+    if (rawOrigin && !origin) {
+      console.error('Invalid --origin. Expected one of: manual, github_star, x_bookmark');
+      process.exit(1);
+    }
+    const result = await searchBookmarks({
+      query,
+      tags: tags.length > 0 ? tags : undefined,
+      project: getVal(parsed, "--project"),
+      origin,
+      limit: Number(getVal(parsed, "--limit", "-n") ?? 20),
+    });
+    console.log(asJson ? JSON.stringify(result, null, 2) : formatSearchBookmarksOutput(result));
+    return;
+  }
+
+  if (cmd === "unsave") {
+    const target = parsed.positionals.join(" ").trim();
+    if (!target) {
+      console.error("Usage: research unsave <id-or-url> [--json]");
+      process.exit(1);
+    }
+    const removed = await removeBookmark(target);
+    if (!removed) {
+      if (asJson) {
+        console.log(JSON.stringify({ removed: false, target }, null, 2));
+      } else {
+        console.error(formatRemoveBookmarkOutput(undefined, target));
+      }
+      process.exit(1);
+    }
+    console.log(
+      asJson
+        ? JSON.stringify({ removed: true, bookmark: removed }, null, 2)
+        : formatRemoveBookmarkOutput(removed, target),
+    );
+    return;
+  }
+
+  if (cmd === "sync-bookmarks") {
+    const explicitGithub = parsed.flags.has("--github");
+    const explicitX = parsed.flags.has("--x");
+    const result = await syncBookmarks({
+      github: explicitGithub || !explicitX,
+      x: explicitX,
+      limit: Number(getVal(parsed, "--limit", "-n") ?? 100),
+    });
+    console.log(asJson ? JSON.stringify(result, null, 2) : formatSyncBookmarksOutput(result));
     return;
   }
 

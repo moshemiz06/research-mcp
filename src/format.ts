@@ -11,6 +11,13 @@ import type {
   ResearchSearchOutput,
   TrendingOutput,
 } from "./core/engine.js";
+import type {
+  BookmarkMatch,
+  SaveBookmarkResult,
+  SavedBookmark,
+  SearchBookmarksResult,
+  SyncBookmarksResult,
+} from "./core/bookmarks.js";
 import type { RadarOutput, WatchTopic } from "./core/radar.js";
 
 function formatMetrics(metrics: ArtifactMetrics): string {
@@ -118,6 +125,10 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
     lines.push(
       `\n_Optional unconfigured sources skipped: ${output.skippedUnconfigured.join(", ")} (call \`list_sources\` for setup hints)._`,
     );
+  }
+
+  if (output.savedBookmarks && output.savedBookmarks.length > 0) {
+    lines.push(...formatSavedBookmarksInlineSection(output.savedBookmarks));
   }
 
   if (output.clusters.length === 0) {
@@ -268,6 +279,10 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
   if (brief.warnings.length > 0) {
     headerLines.push("\n**Source notes:**");
     for (const w of brief.warnings.slice(0, 4)) headerLines.push(`- ${w}`);
+  }
+
+  if (brief.savedBookmarks && brief.savedBookmarks.length > 0) {
+    headerLines.push(...formatSavedBookmarksInlineSection(brief.savedBookmarks));
   }
 
   // Reserve ~22% of budget for the "Other High-Signal Results" index when present
@@ -426,6 +441,117 @@ export function formatSourcesOutput(statuses: AdapterStatus[]): string {
     if (s.reason) lines.push(`  - Status: ${s.reason}`);
     lines.push(`  - Domains: ${s.domains.join(", ")}`);
     if (s.setupHint) lines.push(`  - Setup: ${s.setupHint}`);
+  }
+  return lines.join("\n");
+}
+
+function formatBookmarkCard(b: SavedBookmark, index?: number): string {
+  const prefix = index !== undefined ? `### ${index + 1}. ` : "## ";
+  const metaBits = [
+    `[${b.kind}]`,
+    b.source,
+    `origin: ${b.origin}`,
+    b.project ? `project: ${b.project}` : null,
+    `saved ${formatDate(b.savedAt)}`,
+  ].filter(Boolean);
+
+  const lines: string[] = [];
+  lines.push(`${prefix}${b.title}`);
+  lines.push(`- **ID**: \`${b.id}\` | **URL**: ${b.url}`);
+  lines.push(`- **Meta**: ${metaBits.join(" | ")}`);
+  if (b.note) {
+    lines.push(`- **Note**: ${b.note}`);
+  }
+  if (b.summary) {
+    lines.push(`- **Summary**: ${b.summary}`);
+  }
+  if (b.tags.length > 0) {
+    lines.push(`- **Tags**: ${b.tags.join(", ")}`);
+  }
+  const notableLinks = b.linkedArtifacts
+    .filter((l) => l.url !== b.url && l.type !== "other")
+    .slice(0, 5);
+  if (notableLinks.length > 0) {
+    lines.push(
+      `- **Linked**: ${notableLinks.map((l) => `${l.label || l.type}: ${l.url}`).join(" | ")}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function formatSavedBookmarksInlineSection(matches: BookmarkMatch[]): string[] {
+  const lines: string[] = ["\n## From Your Saved Bookmarks"];
+  for (const { bookmark: b } of matches) {
+    const bits = [
+      b.project ? `project: ${b.project}` : null,
+      b.tags.length > 0 ? `tags: ${b.tags.slice(0, 5).join(", ")}` : null,
+      b.origin !== "manual" ? b.origin : null,
+    ].filter(Boolean);
+    lines.push(`- **${b.title}** (\`${b.id}\`) — ${b.url}${bits.length ? ` _(${bits.join(" · ")})_` : ""}`);
+    if (b.note) lines.push(`  - Note: ${b.note}`);
+    else if (b.summary) lines.push(`  - ${b.summary.slice(0, 200)}`);
+  }
+  return lines;
+}
+
+export function formatSaveBookmarkOutput(result: SaveBookmarkResult): string {
+  const action = result.created ? "Saved bookmark" : "Updated bookmark";
+  const lines: string[] = [`# ${action}`];
+  if (result.warning) {
+    lines.push(`_Note: ${result.warning}_`);
+  }
+  lines.push("");
+  lines.push(formatBookmarkCard(result.bookmark));
+  return lines.join("\n");
+}
+
+export function formatSearchBookmarksOutput(result: SearchBookmarksResult): string {
+  const lines: string[] = [];
+  lines.push(
+    result.query
+      ? `# Saved Bookmarks matching "${result.query}"`
+      : "# Saved Bookmarks",
+  );
+  lines.push(`Showing **${result.matches.length}** of **${result.totalStored}** saved bookmark(s).`);
+
+  if (result.matches.length === 0) {
+    lines.push(
+      result.totalStored === 0
+        ? "\nNo saved bookmarks yet. Save one with `research save <url-or-id> [note]` or sync stars with `research sync-bookmarks`."
+        : "\nNo saved bookmarks matched your query/filters.",
+    );
+    return lines.join("\n");
+  }
+
+  lines.push("");
+  for (const [idx, match] of result.matches.entries()) {
+    lines.push(formatBookmarkCard(match.bookmark, idx));
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+export function formatRemoveBookmarkOutput(
+  removed: SavedBookmark | undefined,
+  target: string,
+): string {
+  if (!removed) {
+    return `No saved bookmark matching "${target}".`;
+  }
+  return `Removed saved bookmark **${removed.title}** (\`${removed.id}\`).`;
+}
+
+export function formatSyncBookmarksOutput(result: SyncBookmarksResult): string {
+  const lines: string[] = [];
+  lines.push(`# Bookmark Sync (${result.syncedAt.slice(0, 10)})`);
+  lines.push(
+    `Added **${result.totalAdded}** · Updated **${result.totalUpdated}** · Total stored: **${result.totalStored}**`,
+  );
+
+  for (const s of result.sources) {
+    lines.push(
+      `- **${s.source}**: fetched ${s.fetched} (added ${s.added}, updated ${s.updated})${s.warning ? ` — _${s.warning}_` : ""}`,
+    );
   }
   return lines.join("\n");
 }
