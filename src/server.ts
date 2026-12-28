@@ -1,5 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import {
+  removeBookmark,
+  saveBookmark,
+  searchBookmarks,
+  syncBookmarks,
+} from "./core/bookmarks.js";
 import { ResearchEngine } from "./core/engine.js";
 import { addWatch, loadRadarState, removeWatch, runRadar } from "./core/radar.js";
 import {
@@ -7,8 +13,12 @@ import {
   formatInspectionOutput,
   formatRadarOutput,
   formatRelatedOutput,
+  formatRemoveBookmarkOutput,
+  formatSaveBookmarkOutput,
+  formatSearchBookmarksOutput,
   formatSearchOutput,
   formatSourcesOutput,
+  formatSyncBookmarksOutput,
   formatTrendingOutput,
   formatWatchList,
 } from "./format.js";
@@ -63,6 +73,10 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         domain: z.enum(DOMAINS).default("auto").describe("Domain hint (default: auto)."),
         sources: z.array(z.enum(SOURCE_IDS)).optional().describe("Optional explicit source IDs."),
         includeX: z.boolean().default(false).describe("Also query X/Twitter if available."),
+        includeSaved: z
+          .boolean()
+          .default(true)
+          .describe("Include strictly relevance-gated matches from your saved bookmarks."),
         recency: z.enum(RECENCY).default("any").describe("Recency window."),
         sort: z.enum(SORT_MODES).default("relevance").describe("Ranking mode."),
         limit: z.number().int().min(3).max(25).default(10).describe("Total clusters to include."),
@@ -76,6 +90,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         domain: args.domain,
         sources: args.sources,
         includeX: args.includeX,
+        includeSaved: args.includeSaved,
         recency: args.recency,
         sort: args.sort,
         limit: args.limit,
@@ -108,6 +123,10 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .boolean()
           .default(false)
           .describe("Also query X/Twitter (e.g., via local Ardia Grok or configured X API) in addition to fast API sources."),
+        includeSaved: z
+          .boolean()
+          .default(true)
+          .describe("Include strictly relevance-gated matches from your saved bookmarks."),
         recency: z
           .enum(RECENCY)
           .default("any")
@@ -143,6 +162,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         domain: args.domain,
         sources: args.sources,
         includeX: args.includeX,
+        includeSaved: args.includeSaved,
         recency: args.recency,
         sort: args.sort,
         limit: args.limit,
@@ -329,6 +349,149 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         markSeen: !args.peek,
       });
       return { content: [{ type: "text", text: formatRadarOutput(radar) }] };
+    },
+  );
+
+  server.registerTool(
+    "save_bookmark",
+    {
+      title: "Save & Enrich a Research Bookmark",
+      description:
+        "Save a URL or canonical artifact ID (GitHub repo, arXiv paper, HF model/dataset, blog, X post) to your local bookmark store. Automatically enriches metadata via inspect_artifact (with graceful fallback) and supports human notes, tags, and project labels.",
+      inputSchema: {
+        target: z
+          .string()
+          .min(1)
+          .describe("URL or canonical ID (e.g. 'github:owner/repo', 'arxiv:2511.15755', or 'https://...')."),
+        note: z
+          .string()
+          .optional()
+          .describe("Optional human note explaining why this item was saved or how it relates to your work."),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe("Optional list of tags (merged idempotently if already saved)."),
+        project: z
+          .string()
+          .optional()
+          .describe("Optional project name/tag to group this bookmark under."),
+        enrich: z
+          .boolean()
+          .default(true)
+          .describe("Enrich title, summary, and linked artifacts via inspect_artifact (default: true)."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await saveBookmark(args.target, {
+          note: args.note,
+          tags: args.tags,
+          project: args.project,
+          enrich: args.enrich,
+        });
+        return {
+          content: [{ type: "text", text: formatSaveBookmarkOutput(result) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to save bookmark "${args.target}": ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "search_saved",
+    {
+      title: "Search or List Saved Bookmarks",
+      description:
+        "Fast local search across your saved bookmarks and ideas (title, summary, note, tags, project, URL, and linked artifacts), with optional tag, project, and origin filters.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Optional search query; omit to list recent saved bookmarks."),
+        tag: z.string().optional().describe("Filter by a single tag."),
+        tags: z.array(z.string()).optional().describe("Filter by multiple required tags."),
+        project: z.string().optional().describe("Filter by project name."),
+        origin: z
+          .enum(["manual", "github_star", "x_bookmark"])
+          .optional()
+          .describe("Filter by bookmark origin."),
+        limit: z.number().int().min(1).max(100).default(20).describe("Maximum bookmarks to return."),
+      },
+    },
+    async (args) => {
+      const result = await searchBookmarks({
+        query: args.query,
+        tag: args.tag,
+        tags: args.tags,
+        project: args.project,
+        origin: args.origin,
+        limit: args.limit,
+      });
+      return {
+        content: [{ type: "text", text: formatSearchBookmarksOutput(result) }],
+      };
+    },
+  );
+
+  server.registerTool(
+    "remove_bookmark",
+    {
+      title: "Remove a Saved Bookmark",
+      description: "Delete a saved bookmark from the local store by its ID or URL.",
+      inputSchema: {
+        target: z.string().min(1).describe("Bookmark ID or URL to remove."),
+      },
+    },
+    async (args) => {
+      const removed = await removeBookmark(args.target);
+      return {
+        content: [{ type: "text", text: formatRemoveBookmarkOutput(removed, args.target) }],
+      };
+    },
+  );
+
+  server.registerTool(
+    "sync_bookmarks",
+    {
+      title: "Sync Saved Bookmarks from GitHub Stars / X",
+      description:
+        "Pull starred repositories from GitHub (via GITHUB_TOKEN / gh CLI) and/or opt-in X bookmarks (requires RESEARCH_MCP_ENABLE_ARDIA=1) into the local bookmark store without overwriting existing human notes or project tags.",
+      inputSchema: {
+        github: z
+          .boolean()
+          .optional()
+          .describe("Sync authenticated user's GitHub starred repos (default: true if x is not set)."),
+        x: z
+          .boolean()
+          .default(false)
+          .describe("Opt-in: sync X bookmarks via local background Ardia tab (requires RESEARCH_MCP_ENABLE_ARDIA=1)."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(500)
+          .default(100)
+          .describe("Maximum items to fetch per source (default: 100)."),
+      },
+    },
+    async (args) => {
+      const result = await syncBookmarks({
+        github: args.github ?? (!args.x ? true : false),
+        x: args.x,
+        limit: args.limit,
+      });
+      return {
+        content: [{ type: "text", text: formatSyncBookmarksOutput(result) }],
+      };
     },
   );
 

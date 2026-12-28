@@ -21,6 +21,7 @@ import {
   type OpenAlexWork,
 } from "../sources/openalex.js";
 import { SourceRegistry } from "../sources/registry.js";
+import { findRelevantBookmarks, type BookmarkMatch } from "./bookmarks.js";
 import { inspectArtifact } from "./inspectors.js";
 import { clusterAndRankArtifacts } from "./linker.js";
 
@@ -38,6 +39,7 @@ export interface ResearchSearchOutput {
   }>;
   totalArtifacts: number;
   clusters: ClusteredResult[];
+  savedBookmarks?: BookmarkMatch[];
 }
 
 export interface ResearchBriefOutput {
@@ -51,6 +53,7 @@ export interface ResearchBriefOutput {
     inspectError?: string;
   }>;
   additionalResults: ClusteredResult[];
+  savedBookmarks?: BookmarkMatch[];
   warnings: string[];
 }
 
@@ -96,6 +99,7 @@ export class ResearchEngine {
     domain?: DomainCategory;
     sources?: SourceId[];
     includeX?: boolean;
+    includeSaved?: boolean;
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
@@ -105,6 +109,7 @@ export class ResearchEngine {
     const recency = params.recency ?? "any";
     const sort = params.sort ?? "relevance";
     const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
+    const includeSaved = params.includeSaved ?? true;
 
     const cacheKey = JSON.stringify({
       q: params.query.trim().toLowerCase(),
@@ -117,7 +122,7 @@ export class ResearchEngine {
       filters: params.filters ?? null,
     });
 
-    return this.searchCache.getOrSet(cacheKey, async () => {
+    const baseResult = await this.searchCache.getOrSet(cacheKey, async () => {
       const { resolvedDomain, selected, skippedUnconfigured } =
         await this.registry.selectAdapters({
           query: params.query,
@@ -168,6 +173,17 @@ export class ResearchEngine {
         clusters,
       };
     });
+
+    if (!includeSaved) {
+      return baseResult;
+    }
+
+    const savedBookmarks = await findRelevantBookmarks(params.query, { limit: 3 }).catch(
+      () => [] as BookmarkMatch[],
+    );
+    return savedBookmarks.length > 0
+      ? { ...baseResult, savedBookmarks }
+      : baseResult;
   }
 
   async trending(params: {
@@ -288,6 +304,7 @@ export class ResearchEngine {
     domain?: DomainCategory;
     sources?: SourceId[];
     includeX?: boolean;
+    includeSaved?: boolean;
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
@@ -305,6 +322,7 @@ export class ResearchEngine {
       domain: params.domain,
       sources: params.sources,
       includeX: params.includeX,
+      includeSaved: params.includeSaved,
       recency: params.recency,
       sort: params.sort,
       limit,
@@ -352,6 +370,9 @@ export class ResearchEngine {
       totalArtifacts: searchOut.totalArtifacts,
       deepDives,
       additionalResults,
+      ...(searchOut.savedBookmarks && searchOut.savedBookmarks.length > 0
+        ? { savedBookmarks: searchOut.savedBookmarks }
+        : {}),
       warnings,
     };
   }
