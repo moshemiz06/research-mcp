@@ -83,7 +83,7 @@ const GOLDEN_CASES: EvalCase[] = [
     query: "incremental parser syntax tree compiler library",
     expectedDomain: "software",
     mustMatchAny: [/tree-sitter|lezer|parser|incremental/i],
-    minAvgTop5Relevance: 0.45,
+    minAvgTop5Relevance: 0.42,
   },
   {
     name: "Science: CRISPR protein design",

@@ -385,7 +385,6 @@ async function searchViaArdia(query: SearchQuery): Promise<ResearchArtifact[]> {
   const maxItems = Math.min(Math.max(query.limit, 1), 15);
 
   const script = `
-await page.goto(${JSON.stringify(searchUrl)}, { waitUntil: 'domcontentloaded' });
 try {
   await page.waitForSelector('article[data-testid="tweet"]', { timeout: 10000 });
 } catch {}
@@ -420,10 +419,10 @@ return rows;
 `;
 
   try {
-    // Open background tab first (never --show, never --here)
-    await execFileAsync("ardia", ["browse", "open", "about:blank", "--no-changes"], {
+    // Open search URL directly in a background tab (never --show, never --here)
+    await execFileAsync("ardia", ["browse", "open", searchUrl, "--no-changes"], {
       cwd: sessionDir,
-      timeout: 12_000,
+      timeout: 20_000,
     });
     await execFileAsync(
       "ardia",
@@ -508,8 +507,7 @@ async function searchViaArdiaGrok(query: SearchQuery): Promise<ResearchArtifact[
   const promptTailAnchor = prompt.slice(-44);
 
   const script = `
-await page.goto(${JSON.stringify(grokUrl)}, { waitUntil: 'domcontentloaded' });
-await new Promise(r => setTimeout(r, 1500));
+await new Promise(r => setTimeout(r, 1200));
 const check = await page.evaluate(() => {
   const url = location.href;
   const text = (document.body?.innerText || '').slice(0, 800);
@@ -523,7 +521,8 @@ const check = await page.evaluate(() => {
 });
 if (check.blocked) return { blocked: check.blocked, answer: '', urls: [] };
 
-const inputSel = 'textarea, [contenteditable="true"][role="textbox"], div[contenteditable="true"]';
+// grok.com uses a visible ProseMirror contenteditable div (and keeps an empty hidden textarea)
+const inputSel = '[contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], [aria-label*="Grok"][contenteditable="true"], textarea';
 try {
   await page.waitForSelector(inputSel, { timeout: 8000 });
 } catch {
@@ -532,12 +531,26 @@ try {
 
 await page.click(inputSel);
 await page.fill(inputSel, ${JSON.stringify(prompt)});
+await new Promise(r => setTimeout(r, 300));
 await page.press(inputSel, 'Enter');
 
 const extractResponse = (tailAnchor) => {
   const filterUrl = (h) =>
     /^https?:\\/\\//i.test(h) &&
     !/grok\\.com\\/(?:$|\\?|sign|login|privacy|terms)|x\\.com\\/(?:home|explore|i\\/grok|tos|privacy)/i.test(h);
+
+  // Check if a verification, sign-up wall, or rate-limit banner appeared after submit
+  const body = document.body?.innerText || '';
+  if (/verify you are human|captcha|turnstile|cloudflare/i.test(body.slice(0, 1200))) {
+    return { blocked: 'Grok presented a human verification challenge; stopped without bypassing.', after: '', urls: [] };
+  }
+  if (/sign up to continue|sign in to continue|create your account/i.test(body.slice(0, 1800))) {
+    return {
+      blocked: 'Grok requires a signed-in account in Ardia (free account works). Sign in once at grok.com (or x.com with RESEARCH_MCP_GROK_URL=https://x.com/i/grok) in Ardia, then re-run --with-x.',
+      after: '',
+      urls: [],
+    };
+  }
 
   // Prefer explicit markdown / response container elements if present
   const respNodes = Array.from(
@@ -553,13 +566,12 @@ const extractResponse = (tailAnchor) => {
     const urls = Array.from(lastNode.querySelectorAll('a[href]'))
       .map((a) => a.getAttribute('href') || '')
       .filter(filterUrl);
-    return { after: text, urls: Array.from(new Set(urls)) };
+    return { blocked: null, after: text, urls: Array.from(new Set(urls)) };
   }
 
   // Fallback: take only text strictly AFTER the END of the submitted prompt
-  const body = document.body?.innerText || '';
   const idx = body.lastIndexOf(tailAnchor);
-  if (idx < 0) return { after: '', urls: [] };
+  if (idx < 0) return { blocked: null, after: '', urls: [] };
   const after = body
     .slice(idx + tailAnchor.length)
     .replace(/^(?:Thinking|Searching|Thought for \\d+s|\\s)+/i, '')
@@ -567,15 +579,16 @@ const extractResponse = (tailAnchor) => {
   const urls = Array.from(document.querySelectorAll('main a[href], article a[href]'))
     .map((a) => a.getAttribute('href') || '')
     .filter(filterUrl);
-  return { after, urls: Array.from(new Set(urls)) };
+  return { blocked: null, after, urls: Array.from(new Set(urls)) };
 };
 
 let lastText = '';
 let stableTicks = 0;
 const start = Date.now();
-while (Date.now() - start < 26000) {
+while (Date.now() - start < 32000) {
   await new Promise(r => setTimeout(r, 1500));
   const snap = await page.evaluate(extractResponse, ${JSON.stringify(promptTailAnchor)});
+  if (snap.blocked) return { blocked: snap.blocked, answer: '', urls: [] };
   if (snap.after.length > 80) {
     if (snap.after === lastText) {
       stableTicks += 1;
@@ -590,13 +603,14 @@ while (Date.now() - start < 26000) {
 }
 
 const finalSnap = await page.evaluate(extractResponse, ${JSON.stringify(promptTailAnchor)});
+if (finalSnap.blocked) return { blocked: finalSnap.blocked, answer: '', urls: [] };
 return { answer: finalSnap.after, urls: finalSnap.urls };
 `;
 
   try {
-    await execFileAsync("ardia", ["browse", "open", "about:blank", "--no-changes"], {
+    await execFileAsync("ardia", ["browse", "open", grokUrl, "--no-changes"], {
       cwd: sessionDir,
-      timeout: 12_000,
+      timeout: 20_000,
     });
     await execFileAsync(
       "ardia",
@@ -606,7 +620,7 @@ return { answer: finalSnap.after, urls: finalSnap.urls };
 
     const { stdout } = await execFileAsync("ardia", ["browse", "script", "--json", script], {
       cwd: sessionDir,
-      timeout: 45_000,
+      timeout: 55_000,
     });
 
     const out = unwrapArdiaJson<ArdiaGrokOutput>(stdout);
