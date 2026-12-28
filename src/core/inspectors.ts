@@ -1,0 +1,937 @@
+import type { ArtifactLink, InspectionResult } from "../types.js";
+import { fetchJson, fetchText, stripHtml, truncateText } from "../utils/http.js";
+import {
+  classifyUrl,
+  dedupeLinks,
+  extractLinksAndKeysFromText,
+  normalizeArxivId,
+  normalizeGithubRepo,
+} from "../utils/identifiers.js";
+import { parseArxivFeed } from "../sources/arxiv.js";
+import { githubHeaders } from "../sources/github.js";
+import {
+  normalizeOpenAlexWork,
+  openAlexParams,
+  type OpenAlexWork,
+} from "../sources/openalex.js";
+import type { OpenReviewNote } from "../sources/openreview.js";
+
+interface GithubRepoDetail {
+  full_name: string;
+  html_url: string;
+  description: string | null;
+  homepage: string | null;
+  stargazers_count: number;
+  forks_count: number;
+  open_issues_count: number;
+  language: string | null;
+  topics?: string[];
+  default_branch?: string;
+  license?: { spdx_id?: string | null; name?: string | null } | null;
+  created_at: string;
+  pushed_at: string;
+  owner?: { login?: string };
+}
+
+interface GithubReadmeResponse {
+  content?: string;
+  encoding?: string;
+  name?: string;
+}
+
+interface GithubContentItem {
+  name: string;
+  type: "file" | "dir" | string;
+}
+
+interface GithubRelease {
+  tag_name?: string;
+  name?: string;
+  published_at?: string;
+  body?: string;
+  html_url?: string;
+}
+
+async function inspectGithubRepo(slug: string, maxChars: number): Promise<InspectionResult> {
+  const headers = await githubHeaders();
+  const baseUrl = `https://api.github.com/repos/${slug}`;
+
+  const [repo, readmeRes, treeRes, releaseRes] = await Promise.allSettled([
+    fetchJson<GithubRepoDetail>(baseUrl, { headers }),
+    fetchJson<GithubReadmeResponse>(`${baseUrl}/readme`, { headers }),
+    fetchJson<GithubContentItem[]>(`${baseUrl}/contents`, { headers }),
+    fetchJson<GithubRelease>(`${baseUrl}/releases/latest`, { headers }),
+  ]);
+
+  if (repo.status === "rejected") {
+    throw new Error(`Could not load GitHub repo ${slug}: ${String(repo.reason)}`);
+  }
+
+  const r = repo.value;
+  const canonicalKeys = new Set<string>([`github:${slug}`]);
+  const links: ArtifactLink[] = [
+    { type: "github", url: r.html_url, canonicalKey: `github:${slug}` },
+  ];
+
+  if (r.homepage && /^https?:\/\//i.test(r.homepage)) {
+    const c = classifyUrl(r.homepage);
+    links.push({ ...c.link, type: c.link.type === "other" ? "homepage" : c.link.type });
+    for (const k of c.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+
+  if (treeRes.status === "fulfilled" && Array.isArray(treeRes.value)) {
+    const entries = treeRes.value
+      .slice(0, 40)
+      .map((item) => `${item.type === "dir" ? "📁" : "📄"} ${item.name}`)
+      .join(", ");
+    sections.push({ heading: "Top-level structure", content: entries });
+  }
+
+  if (releaseRes.status === "fulfilled" && releaseRes.value?.tag_name) {
+    const rel = releaseRes.value;
+    const notes = rel.body ? `\n${truncateText(rel.body, 900)}` : "";
+    sections.push({
+      heading: `Latest release (${rel.tag_name})`,
+      content: `${rel.name || rel.tag_name} (${rel.published_at?.slice(0, 10) ?? ""})${notes}`,
+    });
+  }
+
+  if (readmeRes.status === "fulfilled" && readmeRes.value?.content) {
+    const decoded =
+      readmeRes.value.encoding === "base64"
+        ? Buffer.from(readmeRes.value.content, "base64").toString("utf8")
+        : readmeRes.value.content;
+    const extracted = extractLinksAndKeysFromText(decoded);
+    links.push(...extracted.links);
+    for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+    sections.push({
+      heading: readmeRes.value.name || "README",
+      content: truncateText(decoded, maxChars),
+    });
+  }
+
+  return {
+    target: `github:${slug}`,
+    kind: "repo",
+    source: "github",
+    title: r.full_name,
+    url: r.html_url,
+    summary: r.description ?? undefined,
+    authors: r.owner?.login ? [r.owner.login] : [],
+    publishedAt: r.created_at,
+    updatedAt: r.pushed_at,
+    metrics: {
+      stars: r.stargazers_count,
+      forks: r.forks_count,
+    },
+    tags: [...(r.language ? [r.language] : []), ...(r.topics ?? [])],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: {
+      defaultBranch: r.default_branch,
+      license: r.license?.spdx_id ?? r.license?.name ?? undefined,
+      openIssues: r.open_issues_count,
+    },
+  };
+}
+
+interface HfPaperDetail {
+  id: string;
+  title?: string;
+  summary?: string;
+  ai_summary?: string;
+  ai_keywords?: string[];
+  upvotes?: number;
+  githubRepo?: string;
+  githubStars?: number;
+  projectPage?: string;
+  publishedAt?: string;
+  authors?: Array<{ name?: string }>;
+  linkedModels?: Array<{ id?: string }>;
+  linkedDatasets?: Array<{ id?: string }>;
+  linkedSpaces?: Array<{ id?: string }>;
+}
+
+async function inspectArxivPaper(
+  arxivId: string,
+  maxChars: number,
+  includeFullText: boolean,
+): Promise<InspectionResult> {
+  const oaParams = openAlexParams();
+  const oaUrl = `https://api.openalex.org/works/https://doi.org/10.48550/arxiv.${arxivId}${oaParams.toString() ? `?${oaParams.toString()}` : ""}`;
+
+  const [arxivRes, hfRes, oaRes, htmlRes] = await Promise.allSettled([
+    fetchText(`https://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId)}`, {
+      timeoutMs: 12_000,
+    }),
+    fetchJson<HfPaperDetail>(`https://huggingface.co/api/papers/${encodeURIComponent(arxivId)}`, {
+      timeoutMs: 8_000,
+    }),
+    fetchJson<OpenAlexWork>(oaUrl, { timeoutMs: 8_000 }),
+    includeFullText
+      ? fetchText(`https://arxiv.org/html/${encodeURIComponent(arxivId)}`, { timeoutMs: 12_000 })
+      : Promise.resolve(""),
+  ]);
+
+  const arxivPaper = arxivRes.status === "fulfilled" ? parseArxivFeed(arxivRes.value)[0] : undefined;
+  const hfPaper = hfRes.status === "fulfilled" ? hfRes.value : undefined;
+  const oaWork = oaRes.status === "fulfilled" ? normalizeOpenAlexWork(oaRes.value, 0) : undefined;
+
+  if (!arxivPaper && !hfPaper && !oaWork) {
+    throw new Error(`Could not load paper arXiv:${arxivId}`);
+  }
+
+  const canonicalKeys = new Set<string>([
+    `arxiv:${arxivId}`,
+    ...(arxivPaper?.canonicalKeys ?? []),
+    ...(oaWork?.canonicalKeys ?? []),
+  ]);
+
+  const links: ArtifactLink[] = [
+    { type: "arxiv", url: `https://arxiv.org/abs/${arxivId}`, canonicalKey: `arxiv:${arxivId}` },
+    { type: "pdf", url: `https://arxiv.org/pdf/${arxivId}.pdf`, canonicalKey: `arxiv:${arxivId}` },
+    ...(arxivPaper?.links ?? []),
+    ...(oaWork?.links ?? []),
+  ];
+
+  const sections: Array<{ heading: string; content: string }> = [];
+
+  if (hfPaper) {
+    links.push({
+      type: "huggingface",
+      url: `https://huggingface.co/papers/${arxivId}`,
+      label: hfPaper.upvotes !== undefined ? `HF Paper (${hfPaper.upvotes} upvotes)` : "HF Paper",
+      canonicalKey: `arxiv:${arxivId}`,
+    });
+    if (hfPaper.githubRepo) {
+      const ghSlug = normalizeGithubRepo(hfPaper.githubRepo);
+      if (ghSlug) {
+        canonicalKeys.add(`github:${ghSlug}`);
+        links.push({
+          type: "github",
+          url: `https://github.com/${ghSlug}`,
+          label:
+            hfPaper.githubStars !== undefined
+              ? `Official repo (${hfPaper.githubStars}★)`
+              : "Official repo",
+          canonicalKey: `github:${ghSlug}`,
+        });
+      }
+    }
+    if (hfPaper.projectPage && /^https?:\/\//i.test(hfPaper.projectPage)) {
+      const c = classifyUrl(hfPaper.projectPage);
+      links.push({ ...c.link, type: c.link.type === "other" ? "homepage" : c.link.type });
+      for (const k of c.canonicalKeys) canonicalKeys.add(k);
+    }
+    if (hfPaper.ai_summary) {
+      sections.push({ heading: "Hugging Face AI Summary", content: hfPaper.ai_summary });
+    }
+    const hfArtifacts: string[] = [];
+    for (const m of (hfPaper.linkedModels ?? []).slice(0, 5)) {
+      if (m.id) {
+        hfArtifacts.push(`Model: https://huggingface.co/${m.id}`);
+        links.push({
+          type: "huggingface",
+          url: `https://huggingface.co/${m.id}`,
+          canonicalKey: `hf:model:${m.id.toLowerCase()}`,
+        });
+      }
+    }
+    for (const d of (hfPaper.linkedDatasets ?? []).slice(0, 5)) {
+      if (d.id) {
+        hfArtifacts.push(`Dataset: https://huggingface.co/datasets/${d.id}`);
+        links.push({
+          type: "huggingface",
+          url: `https://huggingface.co/datasets/${d.id}`,
+          canonicalKey: `hf:dataset:${d.id.toLowerCase()}`,
+        });
+      }
+    }
+    for (const s of (hfPaper.linkedSpaces ?? []).slice(0, 5)) {
+      if (s.id) {
+        hfArtifacts.push(`Space: https://huggingface.co/spaces/${s.id}`);
+        links.push({
+          type: "huggingface",
+          url: `https://huggingface.co/spaces/${s.id}`,
+          canonicalKey: `hf:space:${s.id.toLowerCase()}`,
+        });
+      }
+    }
+    if (hfArtifacts.length > 0) {
+      sections.push({ heading: "Linked Hugging Face Artifacts", content: hfArtifacts.join("\n") });
+    }
+  }
+
+  const abstractText = arxivPaper?.summary || hfPaper?.summary || oaWork?.summary || "";
+  if (abstractText) {
+    sections.push({ heading: "Abstract", content: abstractText });
+  }
+
+  if (arxivPaper?.meta?.comment) {
+    sections.push({ heading: "Author Comment", content: String(arxivPaper.meta.comment) });
+  }
+
+  if (includeFullText && htmlRes.status === "fulfilled" && htmlRes.value) {
+    const mainMatch = htmlRes.value.match(/<article[\s\S]*?<\/article>/i);
+    const cleaned = stripHtml(mainMatch?.[0] ?? htmlRes.value);
+    if (cleaned.length > 200) {
+      const extracted = extractLinksAndKeysFromText(cleaned.slice(0, 25_000));
+      links.push(...extracted.links);
+      for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+      sections.push({
+        heading: "Paper HTML Excerpt",
+        content: truncateText(cleaned, maxChars),
+      });
+    }
+  }
+
+  return {
+    target: `arxiv:${arxivId}`,
+    kind: "paper",
+    source: "arxiv",
+    title: arxivPaper?.title || hfPaper?.title || oaWork?.title || `arXiv:${arxivId}`,
+    url: `https://arxiv.org/abs/${arxivId}`,
+    summary: truncateText(abstractText, 400),
+    authors:
+      arxivPaper?.authors?.length
+        ? arxivPaper.authors
+        : (hfPaper?.authors ?? []).map((a) => a.name).filter((n): n is string => Boolean(n)),
+    publishedAt: arxivPaper?.publishedAt || hfPaper?.publishedAt || oaWork?.publishedAt,
+    updatedAt: arxivPaper?.updatedAt,
+    metrics: {
+      citations: oaWork?.metrics.citations,
+      upvotes: hfPaper?.upvotes,
+      stars: hfPaper?.githubStars,
+    },
+    tags: [
+      ...new Set([
+        ...(arxivPaper?.tags ?? []),
+        ...(hfPaper?.ai_keywords ?? []),
+        ...(oaWork?.tags ?? []),
+      ]),
+    ].slice(0, 10),
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: {
+      arxivId,
+      openAlexId: oaWork?.meta?.openAlexId,
+      githubRepo: hfPaper?.githubRepo,
+    },
+  };
+}
+
+async function inspectHuggingFaceEntity(
+  kind: "model" | "dataset" | "space",
+  slug: string,
+  maxChars: number,
+): Promise<InspectionResult> {
+  const apiPath = kind === "model" ? "models" : kind === "dataset" ? "datasets" : "spaces";
+  const webPrefix = kind === "model" ? "" : `${apiPath}/`;
+  const webUrl = `https://huggingface.co/${webPrefix}${slug}`;
+  const rawReadmeUrl = `https://huggingface.co/${webPrefix}${slug}/raw/main/README.md`;
+
+  const [metaRes, readmeRes] = await Promise.allSettled([
+    fetchJson<Record<string, unknown>>(`https://huggingface.co/api/${apiPath}/${slug}`),
+    fetchText(rawReadmeUrl, { timeoutMs: 10_000 }),
+  ]);
+
+  if (metaRes.status === "rejected" && readmeRes.status === "rejected") {
+    throw new Error(`Could not load Hugging Face ${kind} ${slug}`);
+  }
+
+  const meta = metaRes.status === "fulfilled" ? metaRes.value : {};
+  const readme = readmeRes.status === "fulfilled" ? readmeRes.value : "";
+
+  const canonicalKeys = new Set<string>([`hf:${kind}:${slug.toLowerCase()}`]);
+  const links: ArtifactLink[] = [
+    { type: "huggingface", url: webUrl, canonicalKey: `hf:${kind}:${slug.toLowerCase()}` },
+  ];
+
+  const tags = Array.isArray(meta.tags)
+    ? (meta.tags as unknown[]).filter((t): t is string => typeof t === "string")
+    : [];
+  for (const tag of tags) {
+    if (tag.toLowerCase().startsWith("arxiv:")) {
+      const id = normalizeArxivId(tag);
+      if (id) {
+        canonicalKeys.add(`arxiv:${id}`);
+        links.push({ type: "arxiv", url: `https://arxiv.org/abs/${id}`, canonicalKey: `arxiv:${id}` });
+      }
+    }
+  }
+
+  if (readme) {
+    const extracted = extractLinksAndKeysFromText(readme);
+    links.push(...extracted.links);
+    for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (readme) {
+    sections.push({ heading: "Card / README", content: truncateText(readme, maxChars) });
+  }
+
+  return {
+    target: `hf:${kind}:${slug}`,
+    kind,
+    source: "huggingface",
+    title: String(meta.id || slug),
+    url: webUrl,
+    summary: typeof meta.description === "string" ? truncateText(meta.description, 400) : undefined,
+    authors: typeof meta.author === "string" ? [meta.author] : [slug.split("/")[0] ?? ""],
+    publishedAt: typeof meta.createdAt === "string" ? meta.createdAt : undefined,
+    updatedAt: typeof meta.lastModified === "string" ? meta.lastModified : undefined,
+    metrics: {
+      downloads: typeof meta.downloads === "number" ? meta.downloads : undefined,
+      likes: typeof meta.likes === "number" ? meta.likes : undefined,
+    },
+    tags: tags.filter((t) => !t.startsWith("region:")).slice(0, 10),
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+  };
+}
+
+interface HnItemDetail {
+  id: number;
+  title?: string;
+  url?: string;
+  text?: string;
+  author?: string;
+  points?: number;
+  created_at?: string;
+  children?: HnItemDetail[];
+}
+
+function flattenHnComments(children: HnItemDetail[] | undefined, maxComments = 14): string[] {
+  if (!children || children.length === 0) return [];
+  const out: string[] = [];
+  for (const child of children) {
+    if (out.length >= maxComments) break;
+    if (child.text) {
+      const clean = truncateText(stripHtml(child.text), 550);
+      out.push(`- **${child.author ?? "anon"}**: ${clean}`);
+      // Include top reply if insightful
+      const topReply = child.children?.find((r) => Boolean(r.text));
+      if (topReply?.text && out.length < maxComments) {
+        out.push(
+          `  - ↳ **${topReply.author ?? "anon"}**: ${truncateText(stripHtml(topReply.text), 350)}`,
+        );
+      }
+    }
+  }
+  return out;
+}
+
+async function inspectHackerNewsItem(hnId: string, maxChars: number): Promise<InspectionResult> {
+  const item = await fetchJson<HnItemDetail>(`https://hn.algolia.com/api/v1/items/${hnId}`);
+  const hnUrl = `https://news.ycombinator.com/item?id=${hnId}`;
+  const canonicalKeys = new Set<string>([`hn:${hnId}`]);
+  const links: ArtifactLink[] = [{ type: "discussion", url: hnUrl, canonicalKey: `hn:${hnId}` }];
+
+  if (item.url && /^https?:\/\//i.test(item.url)) {
+    const c = classifyUrl(item.url);
+    links.push(c.link);
+    for (const k of c.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (item.text) {
+    const storyText = stripHtml(item.text);
+    const extracted = extractLinksAndKeysFromText(storyText);
+    links.push(...extracted.links);
+    for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+    sections.push({ heading: "Post Text", content: truncateText(storyText, 2500) });
+  }
+
+  const comments = flattenHnComments(item.children, 16);
+  if (comments.length > 0) {
+    const combined = comments.join("\n");
+    const extracted = extractLinksAndKeysFromText(combined);
+    links.push(...extracted.links);
+    for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+    sections.push({
+      heading: `Top Discussion Comments (${comments.length} shown)`,
+      content: truncateText(combined, maxChars),
+    });
+  }
+
+  return {
+    target: `hn:${hnId}`,
+    kind: "discussion",
+    source: "hackernews",
+    title: item.title || `HN #${hnId}`,
+    url: hnUrl,
+    summary: item.url ? `Discussion of ${item.url}` : undefined,
+    authors: item.author ? [item.author] : [],
+    publishedAt: item.created_at,
+    metrics: {
+      points: item.points,
+      comments: item.children?.length,
+    },
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: { hnId, storyUrl: item.url },
+  };
+}
+
+async function inspectGenericWebpage(url: string, maxChars: number): Promise<InspectionResult> {
+  const html = await fetchText(url, { timeoutMs: 12_000 });
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch?.[1] ? stripHtml(titleMatch[1]) : url;
+  const text = stripHtml(html);
+
+  const classified = classifyUrl(url);
+  const extracted = extractLinksAndKeysFromText(html.slice(0, 60_000));
+  const canonicalKeys = new Set<string>([
+    ...classified.canonicalKeys,
+    ...extracted.canonicalKeys,
+  ]);
+
+  return {
+    target: url,
+    kind: "webpage",
+    source: "web",
+    title,
+    url,
+    summary: truncateText(text, 350),
+    links: dedupeLinks([classified.link, ...extracted.links]),
+    canonicalKeys: [...canonicalKeys],
+    sections: [{ heading: "Page Content", content: truncateText(text, maxChars) }],
+  };
+}
+
+interface HfCollectionDetail {
+  slug: string;
+  title?: string;
+  description?: string;
+  lastUpdated?: string;
+  upvotes?: number;
+  owner?: { name?: string; fullname?: string };
+  items?: Array<{
+    type?: string;
+    id?: string;
+    title?: string;
+    note?: { text?: string };
+  }>;
+}
+
+async function inspectHuggingFaceCollection(slug: string): Promise<InspectionResult> {
+  const col = await fetchJson<HfCollectionDetail>(
+    `https://huggingface.co/api/collections/${slug}`,
+    { timeoutMs: 10_000 },
+  );
+  const url = `https://huggingface.co/collections/${col.slug || slug}`;
+  const canonicalKeys = new Set<string>([`hf:collection:${(col.slug || slug).toLowerCase()}`]);
+  const links: ArtifactLink[] = [
+    { type: "huggingface", url, canonicalKey: `hf:collection:${(col.slug || slug).toLowerCase()}` },
+  ];
+
+  const lines: string[] = [];
+  for (const item of col.items ?? []) {
+    if (!item.id) continue;
+    let itemUrl = `https://huggingface.co/${item.id}`;
+    if (item.type === "paper") {
+      const arxivId = normalizeArxivId(item.id);
+      if (arxivId) {
+        canonicalKeys.add(`arxiv:${arxivId}`);
+        itemUrl = `https://huggingface.co/papers/${arxivId}`;
+        links.push({ type: "arxiv", url: `https://arxiv.org/abs/${arxivId}`, canonicalKey: `arxiv:${arxivId}` });
+      }
+    } else if (item.type === "dataset") {
+      itemUrl = `https://huggingface.co/datasets/${item.id}`;
+      links.push({ type: "huggingface", url: itemUrl, canonicalKey: `hf:dataset:${item.id.toLowerCase()}` });
+    } else if (item.type === "space") {
+      itemUrl = `https://huggingface.co/spaces/${item.id}`;
+      links.push({ type: "huggingface", url: itemUrl, canonicalKey: `hf:space:${item.id.toLowerCase()}` });
+    } else if (item.type === "model") {
+      links.push({ type: "huggingface", url: itemUrl, canonicalKey: `hf:model:${item.id.toLowerCase()}` });
+    }
+    const note = item.note?.text ? ` — ${item.note.text}` : "";
+    lines.push(`- [${item.type ?? "item"}] **${item.title || item.id}** (${itemUrl})${note}`);
+  }
+
+  const owner = col.owner?.fullname || col.owner?.name;
+  return {
+    target: `hf:collection:${col.slug || slug}`,
+    kind: "dataset",
+    source: "huggingface",
+    title: `Collection: ${col.title || slug}`,
+    url,
+    summary: col.description,
+    authors: owner ? [owner] : [],
+    updatedAt: col.lastUpdated,
+    metrics: { upvotes: col.upvotes },
+    tags: ["hf-collection"],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections: [
+      {
+        heading: `Collection Items (${col.items?.length ?? 0})`,
+        content: lines.join("\n") || "(Empty collection)",
+      },
+    ],
+  };
+}
+
+async function inspectOpenReviewForum(forumId: string, maxChars: number): Promise<InspectionResult> {
+  const token = process.env.OPENREVIEW_TOKEN?.trim();
+  const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+
+  let notes: OpenReviewNote[] = [];
+  let peerReviewNote: string | undefined;
+
+  try {
+    const data = await fetchJson<{ notes?: OpenReviewNote[] }>(
+      `https://api2.openreview.net/notes?forum=${encodeURIComponent(forumId)}&limit=50`,
+      { headers, timeoutMs: 12_000 },
+    );
+    notes = data.notes ?? [];
+  } catch (err) {
+    // OpenReview gates unauthenticated /notes?forum= behind a challenge; fall back cleanly to open /notes/search
+    const fallback = await fetchJson<{ notes?: OpenReviewNote[] }>(
+      `https://api2.openreview.net/notes/search?term=${encodeURIComponent(forumId)}&limit=10`,
+      { headers, timeoutMs: 12_000 },
+    ).catch(() => ({ notes: [] as OpenReviewNote[] }));
+    notes = (fallback.notes ?? []).filter((n) => n.forum === forumId || n.id === forumId);
+    peerReviewNote = `OpenReview gated unauthenticated peer-review fetching (${err instanceof Error ? err.message : String(err)}). Set OPENREVIEW_TOKEN for API access to full peer reviews, or open https://openreview.net/forum?id=${forumId} in your browser.`;
+  }
+
+  const root = notes.find((n) => n.id === forumId) ?? notes[0];
+  if (!root) {
+    throw new Error(
+      peerReviewNote || `Could not load OpenReview forum ${forumId}`,
+    );
+  }
+
+  const forumUrl = `https://openreview.net/forum?id=${forumId}`;
+  const canonicalKeys = new Set<string>([`openreview:${forumId}`]);
+  const links: ArtifactLink[] = [
+    { type: "openreview", url: forumUrl, label: "OpenReview Forum", canonicalKey: `openreview:${forumId}` },
+  ];
+
+  const pdfPath = root.content?.pdf?.value;
+  if (pdfPath) {
+    links.push({
+      type: "pdf",
+      url: pdfPath.startsWith("http")
+        ? pdfPath
+        : `https://openreview.net${pdfPath.startsWith("/") ? "" : "/"}${pdfPath}`,
+    });
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (root.content?.TLDR?.value) {
+    sections.push({ heading: "TL;DR", content: root.content.TLDR.value });
+  }
+  const abstract = root.content?.abstract?.value ?? "";
+  if (abstract) {
+    const extracted = extractLinksAndKeysFromText(abstract);
+    links.push(...extracted.links);
+    for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+    sections.push({ heading: "Abstract", content: abstract });
+  }
+
+  const reviews: string[] = [];
+  const rebuttals: string[] = [];
+  for (const note of notes) {
+    if (note.id === root.id) continue;
+    const inv = (note.invitations ?? []).join(" ");
+    const c = note.content;
+    if (!c) continue;
+
+    if (/Official_Review|Meta_Review|Decision/i.test(inv) || c.rating?.value !== undefined || c.weaknesses?.value) {
+      const rating = c.rating?.value !== undefined ? `Rating: ${c.rating.value}` : null;
+      const conf = c.confidence?.value !== undefined ? `Confidence: ${c.confidence.value}` : null;
+      const header = [rating, conf].filter(Boolean).join(" | ");
+      const bodyParts = [
+        c.summary?.value ? `Summary: ${truncateText(c.summary.value, 350)}` : null,
+        c.strengths?.value ? `Strengths: ${truncateText(c.strengths.value, 350)}` : null,
+        c.weaknesses?.value ? `Weaknesses: ${truncateText(c.weaknesses.value, 450)}` : null,
+        c.comment?.value ? truncateText(c.comment.value, 450) : null,
+      ].filter(Boolean);
+      if (bodyParts.length > 0) {
+        reviews.push(`### Review${header ? ` (${header})` : ""}\n${bodyParts.join("\n")}`);
+      }
+    } else if (c.comment?.value) {
+      const extracted = extractLinksAndKeysFromText(c.comment.value);
+      links.push(...extracted.links);
+      for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+      rebuttals.push(`- ${truncateText(c.comment.value, 450)}`);
+    }
+  }
+
+  if (reviews.length > 0) {
+    sections.push({
+      heading: `Peer Reviews (${reviews.length})`,
+      content: truncateText(reviews.join("\n\n"), maxChars),
+    });
+  }
+  if (rebuttals.length > 0) {
+    sections.push({
+      heading: `Rebuttals & Discussion (${rebuttals.length})`,
+      content: truncateText(rebuttals.slice(0, 6).join("\n"), Math.min(maxChars, 3000)),
+    });
+  }
+  if (peerReviewNote && reviews.length === 0) {
+    sections.push({
+      heading: "Peer Reviews Note",
+      content: peerReviewNote,
+    });
+  }
+
+  const ts = root.pdate || root.cdate || root.mdate;
+  return {
+    target: `openreview:${forumId}`,
+    kind: "paper",
+    source: "openreview",
+    title: root.content?.title?.value || `OpenReview ${forumId}`,
+    url: forumUrl,
+    summary: truncateText(root.content?.TLDR?.value || abstract, 400),
+    authors: root.content?.authors?.value ?? [],
+    publishedAt: ts ? new Date(ts).toISOString() : undefined,
+    tags: [
+      ...(root.content?.venue?.value ? [root.content.venue.value] : []),
+      ...(root.content?.keywords?.value ?? []),
+    ].slice(0, 8),
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+  };
+}
+
+async function inspectLessWrongPost(postId: string, maxChars: number): Promise<InspectionResult> {
+  const gql = {
+    query: `query($id: String!) {
+      post(input: { selector: { _id: $id } }) {
+        result {
+          _id
+          title
+          slug
+          pageUrl
+          postedAt
+          baseScore
+          commentCount
+          user { displayName }
+          contents { html }
+          tags { name }
+        }
+      }
+    }`,
+    variables: { id: postId },
+  };
+  const resp = await fetchJson<{
+    data?: {
+      post?: {
+        result?: {
+          _id: string;
+          title?: string;
+          pageUrl?: string;
+          postedAt?: string;
+          baseScore?: number;
+          commentCount?: number;
+          user?: { displayName?: string };
+          contents?: { html?: string };
+          tags?: Array<{ name?: string }>;
+        };
+      };
+    };
+  }>("https://www.lesswrong.com/graphql", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(gql),
+    timeoutMs: 12_000,
+  });
+
+  const post = resp.data?.post?.result;
+  if (!post) throw new Error(`Could not load LessWrong post ${postId}`);
+
+  const url = post.pageUrl || `https://www.lesswrong.com/posts/${postId}`;
+  const text = post.contents?.html ? stripHtml(post.contents.html) : "";
+  const extracted = extractLinksAndKeysFromText(post.contents?.html ?? "");
+  const canonicalKeys = new Set<string>([`lesswrong:${postId}`, ...extracted.canonicalKeys]);
+
+  return {
+    target: `lesswrong:${postId}`,
+    kind: "discussion",
+    source: "lesswrong",
+    title: post.title || `LessWrong ${postId}`,
+    url,
+    summary: truncateText(text, 400),
+    authors: post.user?.displayName ? [post.user.displayName] : [],
+    publishedAt: post.postedAt,
+    metrics: { points: post.baseScore, comments: post.commentCount },
+    tags: (post.tags ?? []).map((t) => t.name).filter((n): n is string => Boolean(n)).slice(0, 8),
+    links: dedupeLinks([{ type: "discussion", url, label: "LessWrong" }, ...extracted.links]),
+    canonicalKeys: [...canonicalKeys],
+    sections: [{ heading: "Post Content", content: truncateText(text, maxChars) }],
+  };
+}
+
+async function inspectPypiPackage(pkgName: string, maxChars: number): Promise<InspectionResult> {
+  const data = await fetchJson<{
+    info?: {
+      name?: string;
+      version?: string;
+      summary?: string;
+      description?: string;
+      author?: string;
+      home_page?: string;
+      project_url?: string;
+      project_urls?: Record<string, string>;
+      requires_python?: string;
+      license?: string;
+      keywords?: string;
+    };
+  }>(`https://pypi.org/pypi/${encodeURIComponent(pkgName)}/json`, { timeoutMs: 10_000 });
+
+  const info = data.info;
+  if (!info?.name) throw new Error(`Could not load PyPI package ${pkgName}`);
+
+  const url = info.project_url || `https://pypi.org/project/${info.name}/`;
+  const canonicalKeys = new Set<string>([`pypi:${info.name.toLowerCase()}`]);
+  const links: ArtifactLink[] = [{ type: "other", url, label: `PyPI (${info.version ?? ""})` }];
+
+  for (const [label, rawUrl] of Object.entries(info.project_urls ?? {})) {
+    if (/^https?:\/\//i.test(rawUrl)) {
+      const c = classifyUrl(rawUrl);
+      links.push({ ...c.link, label });
+      for (const k of c.canonicalKeys) canonicalKeys.add(k);
+    }
+  }
+  if (info.home_page && /^https?:\/\//i.test(info.home_page)) {
+    const c = classifyUrl(info.home_page);
+    links.push(c.link);
+    for (const k of c.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const desc = info.description || info.summary || "";
+  const extracted = extractLinksAndKeysFromText(desc);
+  links.push(...extracted.links);
+  for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+
+  return {
+    target: `pypi:${info.name}`,
+    kind: "package",
+    source: "packages",
+    title: `PyPI: ${info.name} (${info.version ?? ""})`,
+    url,
+    summary: info.summary,
+    authors: info.author ? [info.author] : [],
+    tags: ["pypi", "python", ...(info.requires_python ? [`python ${info.requires_python}`] : [])],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections: desc ? [{ heading: "Package Description / README", content: truncateText(desc, maxChars) }] : [],
+  };
+}
+
+export async function inspectArtifact(
+  target: string,
+  options: { maxChars?: number; includeFullText?: boolean } = {},
+): Promise<InspectionResult> {
+  const trimmed = target.trim();
+  const maxChars = Math.min(Math.max(options.maxChars ?? 8000, 1000), 25_000);
+  const includeFullText = options.includeFullText ?? false;
+
+  // 1. Hacker News
+  const hnMatch = trimmed.match(/^(?:hn:|https?:\/\/news\.ycombinator\.com\/item\?id=)(\d+)/i);
+  if (hnMatch?.[1]) {
+    return inspectHackerNewsItem(hnMatch[1], maxChars);
+  }
+
+  // 1b. OpenReview forum (includes peer reviews & rebuttals!)
+  const orMatch = trimmed.match(
+    /^(?:openreview:|https?:\/\/(?:www\.)?openreview\.net\/forum\?id=)([A-Za-z0-9_-]+)/i,
+  );
+  if (orMatch?.[1]) {
+    return inspectOpenReviewForum(orMatch[1], maxChars);
+  }
+
+  // 1c. LessWrong / Alignment Forum post
+  const lwMatch = trimmed.match(
+    /^(?:lesswrong:|https?:\/\/(?:www\.)?(?:lesswrong\.com|alignmentforum\.org)\/posts\/)([A-Za-z0-9]+)/i,
+  );
+  if (lwMatch?.[1]) {
+    return inspectLessWrongPost(lwMatch[1], maxChars);
+  }
+
+  // 1d. PyPI package
+  const pypiMatch = trimmed.match(
+    /^(?:pypi:|https?:\/\/(?:www\.)?pypi\.org\/project\/)([A-Za-z0-9_.-]+)/i,
+  );
+  if (pypiMatch?.[1]) {
+    return inspectPypiPackage(pypiMatch[1], maxChars);
+  }
+
+  // 2. GitHub repo
+  if (/^(?:github:|https?:\/\/(?:www\.)?github\.com\/)/i.test(trimmed)) {
+    const slug = normalizeGithubRepo(trimmed);
+    if (slug) return inspectGithubRepo(slug, maxChars);
+  }
+
+  // 3. Hugging Face paper -> inspect as arXiv paper (which merges HF + arXiv + OpenAlex)
+  const hfPaperMatch = trimmed.match(
+    /^(?:hf:paper:|https?:\/\/(?:www\.)?huggingface\.co\/papers\/)(\d{4}\.\d{4,5})/i,
+  );
+  if (hfPaperMatch?.[1]) {
+    return inspectArxivPaper(hfPaperMatch[1].toLowerCase(), maxChars, includeFullText);
+  }
+
+  // 4. arXiv paper
+  if (
+    /^(?:arxiv:|https?:\/\/(?:www\.)?(?:export\.)?arxiv\.org\/)/i.test(trimmed) ||
+    /^\d{4}\.\d{4,5}(?:v\d+)?$/.test(trimmed)
+  ) {
+    const arxivId = normalizeArxivId(trimmed);
+    if (arxivId) return inspectArxivPaper(arxivId, maxChars, includeFullText);
+  }
+
+  // 5. Hugging Face collection / model / dataset / space
+  const hfColMatch = trimmed.match(
+    /^(?:hf:collection:|https?:\/\/(?:www\.)?huggingface\.co\/collections\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
+  );
+  if (hfColMatch?.[1]) {
+    return inspectHuggingFaceCollection(hfColMatch[1]);
+  }
+  const hfPrefixed = trimmed.match(/^hf:(model|dataset|space):([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/i);
+  if (hfPrefixed?.[1] && hfPrefixed[2]) {
+    return inspectHuggingFaceEntity(
+      hfPrefixed[1].toLowerCase() as "model" | "dataset" | "space",
+      hfPrefixed[2],
+      maxChars,
+    );
+  }
+  const hfEntityUrl = trimmed.match(
+    /^https?:\/\/(?:www\.)?huggingface\.co\/(datasets|spaces)\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
+  );
+  if (hfEntityUrl?.[1] && hfEntityUrl[2]) {
+    const kind = hfEntityUrl[1].toLowerCase() === "datasets" ? "dataset" : "space";
+    return inspectHuggingFaceEntity(kind, hfEntityUrl[2], maxChars);
+  }
+  const hfModelUrl = trimmed.match(
+    /^https?:\/\/(?:www\.)?huggingface\.co\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
+  );
+  if (hfModelUrl?.[1]) {
+    return inspectHuggingFaceEntity("model", hfModelUrl[1], maxChars);
+  }
+
+  // 6. Generic URL
+  if (/^https?:\/\//i.test(trimmed)) {
+    return inspectGenericWebpage(trimmed, maxChars);
+  }
+
+  // 7. Bare owner/repo shorthand
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) {
+    const slug = normalizeGithubRepo(trimmed);
+    if (slug) return inspectGithubRepo(slug, maxChars);
+  }
+
+  throw new Error(
+    `Unsupported target "${trimmed}". Pass a URL or canonical ID (e.g., github:owner/repo, arxiv:2511.15755, hf:model:org/name, hn:12345).`,
+  );
+}

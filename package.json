@@ -1,0 +1,38 @@
+{
+  "name": "research-mcp",
+  "version": "0.1.0",
+  "description": "Autonomous multi-source research MCP server for AI agents (GitHub, Hugging Face, arXiv, OpenAlex, Semantic Scholar, Hacker News, Bluesky, packages, and pluggable X/Twitter & Exa)",
+  "type": "module",
+  "bin": {
+    "research": "./dist/cli.js",
+    "research-mcp": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "skill",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "fast-xml-parser": "^5.3.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

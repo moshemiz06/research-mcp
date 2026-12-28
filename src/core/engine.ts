@@ -1,0 +1,439 @@
+import type {
+  AdapterStatus,
+  ClusteredResult,
+  DomainCategory,
+  InspectionResult,
+  RecencyWindow,
+  ResearchArtifact,
+  SearchQuery,
+  SortMode,
+  SourceId,
+  SourceSearchResult,
+} from "../types.js";
+import { TtlCache } from "../utils/cache.js";
+import { fetchJson, formatError } from "../utils/http.js";
+import { normalizeArxivId, normalizeDoi, normalizeGithubRepo } from "../utils/identifiers.js";
+import { fetchHnFrontPage } from "../sources/hackernews.js";
+import { fetchHfDailyPapers } from "../sources/huggingface.js";
+import {
+  normalizeOpenAlexWork,
+  openAlexParams,
+  type OpenAlexWork,
+} from "../sources/openalex.js";
+import { SourceRegistry } from "../sources/registry.js";
+import { inspectArtifact } from "./inspectors.js";
+import { clusterAndRankArtifacts } from "./linker.js";
+
+export interface ResearchSearchOutput {
+  query: string;
+  resolvedDomain: Exclude<DomainCategory, "auto">;
+  sourcesQueried: SourceId[];
+  skippedUnconfigured: SourceId[];
+  sourceStats: Array<{
+    source: SourceId;
+    count: number;
+    durationMs: number;
+    backend?: string;
+    warning?: string;
+  }>;
+  totalArtifacts: number;
+  clusters: ClusteredResult[];
+}
+
+export interface TrendingOutput {
+  topic?: string;
+  clusters: ClusteredResult[];
+  warnings: string[];
+}
+
+export interface RelatedOutput {
+  target: string;
+  resolvedTitle: string;
+  resolvedUrl: string;
+  citingPapers: ResearchArtifact[];
+  referencedPapers: ResearchArtifact[];
+  discussions: ResearchArtifact[];
+  similarRepos: ResearchArtifact[];
+  linkedArtifacts: InspectionResult["links"];
+  warnings: string[];
+}
+
+export class ResearchEngine {
+  private readonly registry: SourceRegistry;
+  private readonly searchCache = new TtlCache<ResearchSearchOutput>({
+    maxEntries: 120,
+    defaultTtlMs: 5 * 60_000,
+  });
+  private readonly inspectCache = new TtlCache<InspectionResult>({
+    maxEntries: 150,
+    defaultTtlMs: 10 * 60_000,
+  });
+
+  constructor(registry?: SourceRegistry) {
+    this.registry = registry ?? new SourceRegistry();
+  }
+
+  async listSources(): Promise<AdapterStatus[]> {
+    return this.registry.getAllStatuses();
+  }
+
+  async search(params: {
+    query: string;
+    domain?: DomainCategory;
+    sources?: SourceId[];
+    includeX?: boolean;
+    recency?: RecencyWindow;
+    sort?: SortMode;
+    limit?: number;
+    filters?: SearchQuery["filters"];
+  }): Promise<ResearchSearchOutput> {
+    const domain = params.domain ?? "auto";
+    const recency = params.recency ?? "any";
+    const sort = params.sort ?? "relevance";
+    const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
+
+    const cacheKey = JSON.stringify({
+      q: params.query.trim().toLowerCase(),
+      domain,
+      sources: params.sources ? [...params.sources].sort() : null,
+      includeX: Boolean(params.includeX),
+      recency,
+      sort,
+      limit,
+      filters: params.filters ?? null,
+    });
+
+    return this.searchCache.getOrSet(cacheKey, async () => {
+      const { resolvedDomain, selected, skippedUnconfigured } =
+        await this.registry.selectAdapters({
+          query: params.query,
+          domain,
+          explicitSources: params.sources,
+          includeX: params.includeX,
+        });
+
+      const perSourceLimit = Math.min(Math.max(Math.ceil(limit * 0.7), 6), 15);
+      const searchQuery: SearchQuery = {
+        query: params.query.trim(),
+        domain: resolvedDomain,
+        recency,
+        sort,
+        limit: perSourceLimit,
+        filters: params.filters,
+      };
+
+      const settled = await Promise.all(selected.map((adapter) => adapter.search(searchQuery)));
+
+      const allArtifacts: ResearchArtifact[] = [];
+      const sourceStats: ResearchSearchOutput["sourceStats"] = [];
+
+      for (const res of settled) {
+        allArtifacts.push(...res.artifacts);
+        sourceStats.push({
+          source: res.source,
+          count: res.artifacts.length,
+          durationMs: res.durationMs,
+          backend: res.backend,
+          warning: res.warning,
+        });
+      }
+
+      const clusters = clusterAndRankArtifacts(allArtifacts, {
+        query: params.query,
+        sort,
+        limit,
+      });
+
+      return {
+        query: params.query.trim(),
+        resolvedDomain,
+        sourcesQueried: selected.map((a) => a.id),
+        skippedUnconfigured,
+        sourceStats,
+        totalArtifacts: allArtifacts.length,
+        clusters,
+      };
+    });
+  }
+
+  async trending(params: {
+    topic?: string;
+    domain?: DomainCategory;
+    limit?: number;
+  } = {}): Promise<TrendingOutput> {
+    const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
+    const topic = params.topic?.trim() || undefined;
+    const warnings: string[] = [];
+    const artifacts: ResearchArtifact[] = [];
+
+    const ghAdapter = this.registry.get("github");
+    const hnAdapter = this.registry.get("hackernews");
+    const bskyAdapter = this.registry.get("bluesky");
+
+    const tasks: Array<Promise<void>> = [
+      // 1. Hugging Face Daily Papers (what AI researchers are upvoting right now)
+      fetchHfDailyPapers(25)
+        .then((papers) => {
+          if (!topic) {
+            artifacts.push(...papers);
+          } else {
+            const needles = topic.toLowerCase().split(/\s+/).filter(Boolean);
+            const matched = papers.filter((p) => {
+              const hay = `${p.title} ${p.summary} ${p.tags.join(" ")}`.toLowerCase();
+              return needles.some((n) => hay.includes(n));
+            });
+            artifacts.push(...matched);
+          }
+        })
+        .catch((err) => {
+          warnings.push(`HF Daily Papers: ${formatError(err)}`);
+        }),
+
+      // 2. Fresh GitHub momentum (pushed in the last week/month, sorted by stars)
+      ghAdapter
+        ? ghAdapter
+            .search({
+              query: topic ? topic : "stars:>250",
+              domain: params.domain ?? "auto",
+              recency: topic ? "month" : "week",
+              sort: "popular",
+              limit: 12,
+            })
+            .then((res: SourceSearchResult) => {
+              artifacts.push(...res.artifacts);
+              if (res.warning) warnings.push(res.warning);
+            })
+        : Promise.resolve(),
+
+      // 3. Hacker News front page or recent topic discussions
+      (topic && hnAdapter
+        ? hnAdapter
+            .search({
+              query: topic,
+              domain: params.domain ?? "auto",
+              recency: "month",
+              sort: "popular",
+              limit: 10,
+            })
+            .then((res) => {
+              artifacts.push(...res.artifacts);
+              if (res.warning) warnings.push(res.warning);
+            })
+        : fetchHnFrontPage(18)
+            .then((items) => {
+              artifacts.push(...items);
+            })
+            .catch((err) => {
+              warnings.push(`HN front page: ${formatError(err)}`);
+            })),
+    ];
+
+    if (topic && bskyAdapter) {
+      tasks.push(
+        bskyAdapter
+          .search({
+            query: topic,
+            domain: params.domain ?? "auto",
+            recency: "week",
+            sort: "popular",
+            limit: 8,
+          })
+          .then((res) => {
+            artifacts.push(...res.artifacts);
+            if (res.warning) warnings.push(res.warning);
+          }),
+      );
+    }
+
+    await Promise.all(tasks);
+
+    const clusters = clusterAndRankArtifacts(artifacts, {
+      query: topic ?? "",
+      sort: "popular",
+      limit,
+    });
+
+    return { topic, clusters, warnings };
+  }
+
+  async inspect(
+    target: string,
+    options: { maxChars?: number; includeFullText?: boolean } = {},
+  ): Promise<InspectionResult> {
+    const cacheKey = `${target.trim()}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}`;
+    return this.inspectCache.getOrSet(cacheKey, () => inspectArtifact(target, options));
+  }
+
+  async findRelated(target: string, limit = 8): Promise<RelatedOutput> {
+    const trimmed = target.trim();
+    const warnings: string[] = [];
+    const citingPapers: ResearchArtifact[] = [];
+    const referencedPapers: ResearchArtifact[] = [];
+    const discussions: ResearchArtifact[] = [];
+    const similarRepos: ResearchArtifact[] = [];
+
+    const maxPerBucket = Math.min(Math.max(limit, 3), 15);
+
+    const arxivId =
+      /^(?:arxiv:|https?:\/\/(?:www\.)?(?:export\.)?arxiv\.org\/|https?:\/\/(?:www\.)?huggingface\.co\/papers\/)/i.test(
+        trimmed,
+      ) || /^\d{4}\.\d{4,5}(?:v\d+)?$/.test(trimmed)
+        ? normalizeArxivId(trimmed)
+        : undefined;
+    const doi =
+      /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(trimmed)
+        ? normalizeDoi(trimmed)
+        : undefined;
+    const ghSlug =
+      /^(?:github:|https?:\/\/(?:www\.)?github\.com\/)/i.test(trimmed) ||
+      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)
+        ? normalizeGithubRepo(trimmed)
+        : undefined;
+
+    // Inspect target first to get title, links, and metadata
+    let inspected: InspectionResult | undefined;
+    if (arxivId || ghSlug || /^https?:\/\//i.test(trimmed)) {
+      try {
+        inspected = await this.inspect(trimmed, { maxChars: 2500 });
+      } catch (err) {
+        warnings.push(`Inspect warning: ${formatError(err)}`);
+      }
+    }
+
+    const hnAdapter = this.registry.get("hackernews");
+    const bskyAdapter = this.registry.get("bluesky");
+    const ghAdapter = this.registry.get("github");
+
+    // 1. Academic citation graph via OpenAlex (if paper/DOI or if repo links an arXiv paper)
+    const paperArxivId =
+      arxivId ??
+      inspected?.canonicalKeys
+        .find((k) => k.startsWith("arxiv:"))
+        ?.slice("arxiv:".length);
+    const paperDoi = doi ?? (paperArxivId ? `10.48550/arxiv.${paperArxivId}` : undefined);
+
+    if (paperDoi) {
+      try {
+        const params = openAlexParams();
+        const workUrl = `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(paperDoi)}${params.toString() ? `?${params.toString()}` : ""}`;
+        const work = await fetchJson<OpenAlexWork>(workUrl, { timeoutMs: 10_000 });
+        const shortId = work.id.replace(/^https?:\/\/openalex\.org\//i, "");
+
+        const citeParams = openAlexParams();
+        citeParams.set("filter", `cites:${shortId}`);
+        citeParams.set("sort", "cited_by_count:desc");
+        citeParams.set("per-page", String(maxPerBucket));
+
+        const refIds = (work.referenced_works ?? [])
+          .slice(0, maxPerBucket)
+          .map((id) => id.replace(/^https?:\/\/openalex\.org\//i, ""));
+
+        const [citesRes, refsRes] = await Promise.allSettled([
+          fetchJson<{ results?: OpenAlexWork[] }>(
+            `https://api.openalex.org/works?${citeParams.toString()}`,
+            { timeoutMs: 10_000 },
+          ),
+          refIds.length > 0
+            ? (() => {
+                const refParams = openAlexParams();
+                refParams.set("filter", `openalex:${refIds.join("|")}`);
+                refParams.set("sort", "cited_by_count:desc");
+                refParams.set("per-page", String(maxPerBucket));
+                return fetchJson<{ results?: OpenAlexWork[] }>(
+                  `https://api.openalex.org/works?${refParams.toString()}`,
+                  { timeoutMs: 10_000 },
+                );
+              })()
+            : Promise.resolve({ results: [] as OpenAlexWork[] }),
+        ]);
+
+        if (citesRes.status === "fulfilled") {
+          citingPapers.push(
+            ...(citesRes.value.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx)),
+          );
+        }
+        if (refsRes.status === "fulfilled") {
+          referencedPapers.push(
+            ...(refsRes.value.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx)),
+          );
+        }
+      } catch (err) {
+        warnings.push(`OpenAlex citation graph: ${formatError(err)}`);
+      }
+    }
+
+    // 2. Social & builder discussions mentioning this artifact (HN + Bluesky)
+    const discussionQuery = ghSlug
+      ? ghSlug
+      : paperArxivId
+        ? paperArxivId
+        : inspected?.title || trimmed;
+
+    await Promise.all([
+      hnAdapter
+        ? hnAdapter
+            .search({
+              query: discussionQuery,
+              domain: "general",
+              recency: "any",
+              sort: "popular",
+              limit: Math.min(maxPerBucket, 6),
+            })
+            .then((r) => {
+              discussions.push(...r.artifacts);
+              if (r.warning) warnings.push(r.warning);
+            })
+        : Promise.resolve(),
+      bskyAdapter
+        ? bskyAdapter
+            .search({
+              query: discussionQuery,
+              domain: "general",
+              recency: "any",
+              sort: "popular",
+              limit: Math.min(maxPerBucket, 6),
+            })
+            .then((r) => {
+              discussions.push(...r.artifacts);
+              if (r.warning) warnings.push(r.warning);
+            })
+        : Promise.resolve(),
+      // 3. Similar GitHub repos if inspecting a repo or paper
+      ghAdapter && (ghSlug || inspected?.title)
+        ? (() => {
+            const topicQuery =
+              inspected?.tags && inspected.tags.length > 0
+                ? inspected.tags.slice(0, 4).join(" ")
+                : inspected?.title || ghSlug || trimmed;
+            return ghAdapter
+              .search({
+                query: topicQuery,
+                domain: "general",
+                recency: "any",
+                sort: "popular",
+                limit: maxPerBucket,
+              })
+              .then((r) => {
+                for (const repo of r.artifacts) {
+                  if (ghSlug && repo.id === `github:${ghSlug}`) continue;
+                  similarRepos.push(repo);
+                }
+                if (r.warning) warnings.push(r.warning);
+              });
+          })()
+        : Promise.resolve(),
+    ]);
+
+    return {
+      target: trimmed,
+      resolvedTitle: inspected?.title || trimmed,
+      resolvedUrl: inspected?.url || trimmed,
+      citingPapers,
+      referencedPapers,
+      discussions,
+      similarRepos,
+      linkedArtifacts: inspected?.links ?? [],
+      warnings,
+    };
+  }
+}

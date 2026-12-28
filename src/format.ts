@@ -1,0 +1,267 @@
+import type {
+  AdapterStatus,
+  ArtifactMetrics,
+  ClusteredResult,
+  InspectionResult,
+  ResearchArtifact,
+} from "./types.js";
+import type { RelatedOutput, ResearchSearchOutput, TrendingOutput } from "./core/engine.js";
+
+function formatMetrics(metrics: ArtifactMetrics): string {
+  const parts: string[] = [];
+  if (metrics.stars !== undefined) parts.push(`★ ${metrics.stars.toLocaleString()}`);
+  if (metrics.citations !== undefined) parts.push(`${metrics.citations.toLocaleString()} citations`);
+  if (metrics.upvotes !== undefined) parts.push(`↑ ${metrics.upvotes} upvotes`);
+  if (metrics.points !== undefined) parts.push(`${metrics.points} pts`);
+  if (metrics.comments !== undefined && metrics.comments > 0) parts.push(`${metrics.comments} comments`);
+  if (metrics.likes !== undefined && metrics.likes > 0) parts.push(`${metrics.likes} likes`);
+  if (metrics.reposts !== undefined && metrics.reposts > 0) parts.push(`${metrics.reposts} reposts`);
+  if (metrics.downloads !== undefined && metrics.downloads > 0) {
+    parts.push(`${metrics.downloads.toLocaleString()} downloads`);
+  }
+  return parts.join(" · ");
+}
+
+function mergeMetrics(cluster: ClusteredResult): ArtifactMetrics {
+  const merged: ArtifactMetrics = { ...cluster.primary.metrics };
+  for (const c of cluster.corroborations) {
+    for (const [k, v] of Object.entries(c.metrics) as Array<[keyof ArtifactMetrics, number | undefined]>) {
+      if (v === undefined) continue;
+      merged[k] = merged[k] !== undefined ? Math.max(merged[k]!, v) : v;
+    }
+  }
+  return merged;
+}
+
+function formatDate(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  return iso.slice(0, 10);
+}
+
+function formatCluster(cluster: ClusteredResult, index: number): string {
+  const p = cluster.primary;
+  const metrics = formatMetrics(mergeMetrics(cluster));
+  const dateStr = formatDate(p.updatedAt || p.publishedAt);
+  const headerBits = [
+    `[${p.kind}]`,
+    cluster.sources.length > 1 ? `sources: ${cluster.sources.join(" + ")}` : p.source,
+    dateStr,
+    metrics || null,
+  ].filter(Boolean);
+
+  const lines: string[] = [];
+  lines.push(`### ${index + 1}. ${p.title}`);
+  lines.push(`- **ID**: \`${p.id}\` | **URL**: ${p.url}`);
+  lines.push(`- **Meta**: ${headerBits.join(" | ")}`);
+  if (p.authors.length > 0) {
+    lines.push(`- **Authors**: ${p.authors.slice(0, 5).join(", ")}${p.authors.length > 5 ? " et al." : ""}`);
+  }
+  if (p.summary) {
+    lines.push(`- **Summary**: ${p.summary}`);
+  }
+  if (p.tags.length > 0) {
+    lines.push(`- **Tags**: ${p.tags.slice(0, 7).join(", ")}`);
+  }
+
+  // Show high-value cross-links (GitHub, arXiv, HF, discussions) beyond primary URL
+  const interestingLinks = cluster.allLinks
+    .filter((l) => l.url !== p.url && l.type !== "other")
+    .slice(0, 6);
+  if (interestingLinks.length > 0) {
+    const linkText = interestingLinks
+      .map((l) => `${l.label || l.type}: ${l.url}`)
+      .join(" | ");
+    lines.push(`- **Linked artifacts**: ${linkText}`);
+  }
+
+  if (cluster.corroborations.length > 0) {
+    const corrobText = cluster.corroborations
+      .slice(0, 4)
+      .map((c) => {
+        const cm = formatMetrics(c.metrics);
+        return `${c.source} (\`${c.id}\`${cm ? `, ${cm}` : ""})`;
+      })
+      .join("; ");
+    lines.push(`- **Also seen on**: ${corrobText}`);
+  }
+
+  return lines.join("\n");
+}
+
+export function formatSearchOutput(output: ResearchSearchOutput): string {
+  const lines: string[] = [];
+  lines.push(`# Research Results: "${output.query}"`);
+  lines.push(
+    `Domain: **${output.resolvedDomain}** | Returned **${output.clusters.length}** clustered results (from ${output.totalArtifacts} raw artifacts across ${output.sourcesQueried.join(", ")})`,
+  );
+
+  const statsLine = output.sourceStats
+    .map((s) => `${s.source}: ${s.count}${s.backend ? ` [${s.backend}]` : ""} (${s.durationMs}ms)`)
+    .join(" · ");
+  lines.push(`Sources: ${statsLine}`);
+
+  const warnings = output.sourceStats
+    .filter((s) => s.warning)
+    .map((s) => `- ${s.source}: ${s.warning}`);
+  if (warnings.length > 0) {
+    lines.push("\n**Source warnings:**");
+    lines.push(...warnings);
+  }
+
+  if (output.skippedUnconfigured.length > 0) {
+    lines.push(
+      `\n_Optional unconfigured sources skipped: ${output.skippedUnconfigured.join(", ")} (call \`list_sources\` for setup hints)._`,
+    );
+  }
+
+  if (output.clusters.length === 0) {
+    lines.push("\nNo matching artifacts found. Try broadening the query or recency window.");
+    return lines.join("\n");
+  }
+
+  lines.push("");
+  for (const [i, cluster] of output.clusters.entries()) {
+    lines.push(formatCluster(cluster, i));
+    lines.push("");
+  }
+
+  lines.push(
+    "_Tip: Call `inspect_artifact` with any ID or URL above to read the full README, paper abstract/links, model card, or HN thread; call `find_related` to traverse citations, linked code, and discussions._",
+  );
+  return lines.join("\n");
+}
+
+export function formatTrendingOutput(output: TrendingOutput): string {
+  const lines: string[] = [];
+  lines.push(
+    output.topic
+      ? `# Trending Research & Open-Source Activity: "${output.topic}"`
+      : "# Trending Research & Open-Source Activity",
+  );
+  lines.push(`Showing **${output.clusters.length}** cross-linked items across HF Daily Papers, GitHub, and Hacker News.`);
+
+  if (output.warnings.length > 0) {
+    lines.push("\n**Warnings:**");
+    for (const w of output.warnings) lines.push(`- ${w}`);
+  }
+
+  if (output.clusters.length === 0) {
+    lines.push("\nNo trending matches found for this filter. Try `research_search` with a broader timeframe.");
+    return lines.join("\n");
+  }
+
+  lines.push("");
+  for (const [i, cluster] of output.clusters.entries()) {
+    lines.push(formatCluster(cluster, i));
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+export function formatInspectionOutput(res: InspectionResult): string {
+  const lines: string[] = [];
+  lines.push(`# ${res.title}`);
+  lines.push(`- **Target**: \`${res.target}\` | **Kind**: ${res.kind} | **Source**: ${res.source}`);
+  lines.push(`- **URL**: ${res.url}`);
+  if (res.authors && res.authors.length > 0) {
+    lines.push(`- **Authors**: ${res.authors.join(", ")}`);
+  }
+  const dates = [
+    res.publishedAt ? `published ${formatDate(res.publishedAt)}` : null,
+    res.updatedAt ? `updated ${formatDate(res.updatedAt)}` : null,
+  ].filter(Boolean);
+  if (dates.length > 0) lines.push(`- **Dates**: ${dates.join(" · ")}`);
+
+  const metrics = res.metrics ? formatMetrics(res.metrics) : "";
+  if (metrics) lines.push(`- **Metrics**: ${metrics}`);
+
+  if (res.tags && res.tags.length > 0) {
+    lines.push(`- **Tags**: ${res.tags.join(", ")}`);
+  }
+
+  if (res.links.length > 0) {
+    lines.push("- **Discovered links**:");
+    for (const l of res.links.slice(0, 12)) {
+      lines.push(`  - [${l.label || l.type}] ${l.url}`);
+    }
+  }
+
+  for (const sec of res.sections) {
+    lines.push(`\n## ${sec.heading}\n`);
+    lines.push(sec.content);
+  }
+
+  return lines.join("\n");
+}
+
+function formatCompactArtifactList(items: ResearchArtifact[]): string[] {
+  return items.map((a, i) => {
+    const m = formatMetrics(a.metrics);
+    const date = formatDate(a.publishedAt || a.updatedAt);
+    const meta = [a.source, date, m || null].filter(Boolean).join(" · ");
+    return `${i + 1}. **${a.title}** (\`${a.id}\`) — ${meta}\n   ${a.url}${a.summary ? `\n   ${a.summary.slice(0, 220)}` : ""}`;
+  });
+}
+
+export function formatRelatedOutput(res: RelatedOutput): string {
+  const lines: string[] = [];
+  lines.push(`# Related Research Graph: ${res.resolvedTitle}`);
+  lines.push(`Target: \`${res.target}\` (${res.resolvedUrl})`);
+
+  if (res.warnings.length > 0) {
+    lines.push("\n**Notes:**");
+    for (const w of res.warnings) lines.push(`- ${w}`);
+  }
+
+  if (res.linkedArtifacts.length > 0) {
+    lines.push("\n## Direct Linked Artifacts");
+    for (const l of res.linkedArtifacts.slice(0, 10)) {
+      lines.push(`- [${l.label || l.type}] ${l.url}`);
+    }
+  }
+
+  if (res.citingPapers.length > 0) {
+    lines.push(`\n## Citing Papers (${res.citingPapers.length})`);
+    lines.push(...formatCompactArtifactList(res.citingPapers));
+  }
+
+  if (res.referencedPapers.length > 0) {
+    lines.push(`\n## Key Referenced Papers (${res.referencedPapers.length})`);
+    lines.push(...formatCompactArtifactList(res.referencedPapers));
+  }
+
+  if (res.discussions.length > 0) {
+    lines.push(`\n## Community Discussions (${res.discussions.length})`);
+    lines.push(...formatCompactArtifactList(res.discussions));
+  }
+
+  if (res.similarRepos.length > 0) {
+    lines.push(`\n## Related GitHub Repositories (${res.similarRepos.length})`);
+    lines.push(...formatCompactArtifactList(res.similarRepos));
+  }
+
+  if (
+    res.citingPapers.length === 0 &&
+    res.referencedPapers.length === 0 &&
+    res.discussions.length === 0 &&
+    res.similarRepos.length === 0
+  ) {
+    lines.push("\nNo additional graph neighbors found yet.");
+  }
+
+  return lines.join("\n");
+}
+
+export function formatSourcesOutput(statuses: AdapterStatus[]): string {
+  const lines: string[] = [];
+  lines.push("# Configured Research Sources\n");
+  for (const s of statuses) {
+    const badge = s.available && s.configured ? "✅ active" : s.available ? "🟡 available (opt-in)" : "⚪ unconfigured";
+    lines.push(`- **${s.name}** (\`${s.id}\`): ${badge}`);
+    if (s.backend) lines.push(`  - Backend: ${s.backend}`);
+    if (s.reason) lines.push(`  - Status: ${s.reason}`);
+    lines.push(`  - Domains: ${s.domains.join(", ")}`);
+    if (s.setupHint) lines.push(`  - Setup: ${s.setupHint}`);
+  }
+  return lines.join("\n");
+}

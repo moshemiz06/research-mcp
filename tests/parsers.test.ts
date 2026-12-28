@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { parseArxivFeed } from "../src/sources/arxiv.js";
+import { reconstructAbstract } from "../src/sources/openalex.js";
+import { inferDomain } from "../src/sources/registry.js";
+import { relaxLexicalQuery, toLexicalQuery } from "../src/utils/query.js";
+
+describe("parsers and domain routing", () => {
+  it("parses arXiv Atom XML and extracts embedded GitHub links", () => {
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2511.15755v1</id>
+    <published>2025-11-19T06:06:11Z</published>
+    <updated>2025-11-20T06:06:11Z</updated>
+    <title>Multi-Agent LLM Orchestration</title>
+    <summary>We release our eval harness at https://github.com/acme/agent-eval.</summary>
+    <author><name>Jane Doe</name></author>
+    <arxiv:comment>Code: https://github.com/acme/agent-eval</arxiv:comment>
+    <category term="cs.AI" />
+  </entry>
+</feed>`;
+    const papers = parseArxivFeed(sampleXml);
+    expect(papers).toHaveLength(1);
+    expect(papers[0]!.id).toBe("arxiv:2511.15755");
+    expect(papers[0]!.authors).toEqual(["Jane Doe"]);
+    expect(papers[0]!.canonicalKeys).toContain("github:acme/agent-eval");
+  });
+
+  it("reconstructs OpenAlex inverted-index abstracts in word order", () => {
+    const text = reconstructAbstract({
+      Agents: [0],
+      orchestrate: [1],
+      better: [2],
+      with: [3],
+      "RL.": [4],
+    });
+    expect(text).toBe("Agents orchestrate better with RL.");
+  });
+
+  it("infers domains accurately", () => {
+    expect(inferDomain("agent orchestration RL fine-tuning benchmark")).toBe("ai");
+    expect(inferDomain("lean4 formalization algebraic topology theorem")).toBe("math");
+    expect(inferDomain("CRISPR protein folding assay")).toBe("science");
+    expect(inferDomain("typescript sqlite parser library")).toBe("software");
+    expect(inferDomain("history of printing presses")).toBe("general");
+  });
+
+  it("distills conversational queries into tight lexical terms and relaxes cleanly", () => {
+    expect(
+      toLexicalQuery("I am interested in making agents better at orchestration with RL vs skills"),
+    ).toBe("agents orchestration RL skills");
+    expect(relaxLexicalQuery("agent orchestration eval benchmark")).toBe("agent orchestration");
+    expect(toLexicalQuery("stars:>250 language:rust")).toBe("stars:>250 language:rust");
+  });
+});
