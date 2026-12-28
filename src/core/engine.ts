@@ -363,8 +363,35 @@ export class ResearchEngine {
       .filter((s) => s.warning)
       .map((s) => `${s.source}: ${s.warning}`);
 
-    const inspectCandidates = searchOut.clusters.slice(0, inspectTop);
-    const additionalResults = searchOut.clusters.slice(inspectTop);
+    // Kind-diverse auto-inspection: keep #1 and #2 intact, and if all selected deep dives have the
+    // exact same kind (e.g., 3 papers, 0 repos/models), promote the top high-relevance cluster of a
+    // complementary primary kind (repo/paper/model/dataset) into the last deep-dive slot so one
+    // `brief` call returns both literature and actionable code/data.
+    const inspectCandidates = [...searchOut.clusters.slice(0, inspectTop)];
+    const additionalResults = [...searchOut.clusters.slice(inspectTop)];
+    if (inspectTop >= 2 && inspectCandidates.length === inspectTop && additionalResults.length > 0) {
+      const uniqueKinds = new Set(inspectCandidates.map((c) => c.primary.kind));
+      if (uniqueKinds.size === 1) {
+        const onlyKind = inspectCandidates[0]!.primary.kind;
+        const preferredOtherKinds = new Set<ResearchArtifact["kind"]>(
+          onlyKind === "paper"
+            ? ["repo", "model", "dataset", "package"]
+            : ["paper", "repo", "model", "dataset"],
+        );
+        const swapIdx = additionalResults.findIndex(
+          (c) =>
+            c.primary.kind !== onlyKind &&
+            preferredOtherKinds.has(c.primary.kind) &&
+            (c.relevance >= 0.45 || c.sources.length >= 2),
+        );
+        if (swapIdx !== -1) {
+          const [promoted] = additionalResults.splice(swapIdx, 1);
+          const displaced = inspectCandidates.pop()!;
+          inspectCandidates.push(promoted!);
+          additionalResults.unshift(displaced);
+        }
+      }
+    }
 
     const deepDives = await Promise.all(
       inspectCandidates.map(async (cluster) => {

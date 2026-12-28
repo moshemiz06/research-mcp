@@ -15,7 +15,7 @@ import {
   normalizeGithubRepo,
   recencyToCutoffDate,
 } from "../utils/identifiers.js";
-import { toLexicalQuery } from "../utils/query.js";
+import { relaxLexicalQuery, toLexicalQuery } from "../utils/query.js";
 
 interface HfPaperRecord {
   paper?: {
@@ -190,7 +190,13 @@ export class HuggingFaceAdapter implements SourceAdapter {
     const started = Date.now();
     const headers = hfHeaders();
     const q = encodeURIComponent(query.query.trim());
-    const qLex = encodeURIComponent(toLexicalQuery(query.query, 3) || query.query.trim());
+    const qLexRaw = toLexicalQuery(query.query, 3) || query.query.trim();
+    const qLex = encodeURIComponent(qLexRaw);
+    const relaxedRaw = relaxLexicalQuery(query.query);
+    const qRelax =
+      relaxedRaw && relaxedRaw.toLowerCase() !== qLexRaw.toLowerCase()
+        ? encodeURIComponent(relaxedRaw)
+        : undefined;
     const perKindLimit = Math.max(3, Math.min(Math.ceil(query.limit / 2), 8));
     const sortParam =
       query.sort === "recent" ? "lastModified" : query.sort === "popular" ? "likes" : "downloads";
@@ -198,25 +204,38 @@ export class HuggingFaceAdapter implements SourceAdapter {
 
     const warnings: string[] = [];
 
-    const [papersRes, modelsRes, datasetsRes, spacesRes, collectionsRes] = await Promise.allSettled([
-      fetchJson<HfPaperRecord[]>(`https://huggingface.co/api/papers/search?q=${q}`, { headers }),
-      fetchJson<HfModelItem[]>(
-        `https://huggingface.co/api/models?search=${qLex}&sort=${sortParam}&direction=-1&limit=${perKindLimit}`,
-        { headers },
-      ),
-      fetchJson<HfDatasetItem[]>(
-        `https://huggingface.co/api/datasets?search=${qLex}&sort=${sortParam}&direction=-1&limit=${Math.min(perKindLimit, 5)}`,
-        { headers },
-      ),
-      fetchJson<HfSpaceItem[]>(
-        `https://huggingface.co/api/spaces?search=${qLex}&sort=likes&direction=-1&limit=${Math.min(perKindLimit, 4)}`,
-        { headers },
-      ),
-      fetchJson<HfCollectionItem[]>(
-        `https://huggingface.co/api/collections?q=${qLex}&limit=${Math.min(perKindLimit, 4)}`,
-        { headers },
-      ),
-    ]);
+    const [papersRes, modelsRes, datasetsRes, spacesRes, collectionsRes, relaxedModelsRes, relaxedDatasetsRes] =
+      await Promise.allSettled([
+        fetchJson<HfPaperRecord[]>(`https://huggingface.co/api/papers/search?q=${q}`, { headers }),
+        fetchJson<HfModelItem[]>(
+          `https://huggingface.co/api/models?search=${qLex}&sort=${sortParam}&direction=-1&limit=${perKindLimit}`,
+          { headers },
+        ),
+        fetchJson<HfDatasetItem[]>(
+          `https://huggingface.co/api/datasets?search=${qLex}&sort=${sortParam}&direction=-1&limit=${Math.min(perKindLimit, 5)}`,
+          { headers },
+        ),
+        fetchJson<HfSpaceItem[]>(
+          `https://huggingface.co/api/spaces?search=${qLex}&sort=likes&direction=-1&limit=${Math.min(perKindLimit, 4)}`,
+          { headers },
+        ),
+        fetchJson<HfCollectionItem[]>(
+          `https://huggingface.co/api/collections?q=${qLex}&limit=${Math.min(perKindLimit, 4)}`,
+          { headers },
+        ),
+        qRelax
+          ? fetchJson<HfModelItem[]>(
+              `https://huggingface.co/api/models?search=${qRelax}&sort=downloads&direction=-1&limit=4`,
+              { headers },
+            )
+          : Promise.resolve([] as HfModelItem[]),
+        qRelax
+          ? fetchJson<HfDatasetItem[]>(
+              `https://huggingface.co/api/datasets?search=${qRelax}&sort=downloads&direction=-1&limit=4`,
+              { headers },
+            )
+          : Promise.resolve([] as HfDatasetItem[]),
+      ]);
 
     const artifacts: ResearchArtifact[] = [];
 
@@ -231,7 +250,17 @@ export class HuggingFaceAdapter implements SourceAdapter {
     }
 
     if (modelsRes.status === "fulfilled") {
-      for (const [idx, model] of (modelsRes.value ?? []).entries()) {
+      const mergedModels: HfModelItem[] = [...(modelsRes.value ?? [])];
+      if (relaxedModelsRes.status === "fulfilled") {
+        const seenModelIds = new Set(mergedModels.map((m) => m.id.toLowerCase()));
+        for (const m of relaxedModelsRes.value ?? []) {
+          if (!seenModelIds.has(m.id.toLowerCase())) {
+            seenModelIds.add(m.id.toLowerCase());
+            mergedModels.push(m);
+          }
+        }
+      }
+      for (const [idx, model] of mergedModels.entries()) {
         const slug = model.id.toLowerCase();
         const canonicalKeys = new Set<string>([`hf:model:${slug}`]);
         const links: ArtifactLink[] = [
@@ -284,7 +313,17 @@ export class HuggingFaceAdapter implements SourceAdapter {
     }
 
     if (datasetsRes.status === "fulfilled") {
-      for (const [idx, ds] of (datasetsRes.value ?? []).entries()) {
+      const mergedDatasets: HfDatasetItem[] = [...(datasetsRes.value ?? [])];
+      if (relaxedDatasetsRes.status === "fulfilled") {
+        const seenDsIds = new Set(mergedDatasets.map((d) => d.id.toLowerCase()));
+        for (const d of relaxedDatasetsRes.value ?? []) {
+          if (!seenDsIds.has(d.id.toLowerCase())) {
+            seenDsIds.add(d.id.toLowerCase());
+            mergedDatasets.push(d);
+          }
+        }
+      }
+      for (const [idx, ds] of mergedDatasets.entries()) {
         const slug = ds.id.toLowerCase();
         const canonicalKeys = new Set<string>([`hf:dataset:${slug}`]);
         const links: ArtifactLink[] = [

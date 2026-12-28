@@ -26,7 +26,7 @@ research sources
 
 ## Workflow
 
-1. **Fast dossier (`research brief`)** — Start with `research brief "<query>"` for one-call search + top-3 deep inspection with boilerplate stripping.
-2. **Surgical follow-ups (`research inspect`)** — Inspect specific repo folders/files (`--path evals/`), full arXiv/PDF text (`--full` or `.pdf` URL), HF collections/models/datasets, LessWrong posts, PyPI packages, or HN threads.
+1. **Fast dossier (`research brief`)** — Start with **1 `research brief "<query>"`** for one-call search + kind-diverse top-3 deep inspection with boilerplate stripping.
+2. **1–2 targeted follow-ups (`research search` / `research inspect`)** — Aim for **2–3 total calls per topic** as the default sweet spot (go deeper when genuinely needed). Inspect specific repo folders/files (`--path evals/`), full arXiv/PDF text (`--full` or `.pdf` URL), HF collections/models/datasets, LessWrong posts, PyPI packages, or HN threads.
 3. **Trace the graph (`research related`)** — Follow citations, references, linked code/datasets, and discussions.
 4. **Ongoing radar (`research watch` / `research radar`)** — Track saved topics and surface only unseen new drops since last check.

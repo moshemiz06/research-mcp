@@ -423,17 +423,38 @@ export function relaxLexicalQuery(query: string): string | undefined {
     "papers",
     "code",
     "repo",
+    "repos",
     "open",
     "source",
+    "open-source",
     "tool",
     "tools",
     "system",
     "systems",
     "framework",
+    "frameworks",
     "library",
+    "libraries",
+    "model",
+    "models",
+    "foundation",
+    "dataset",
+    "datasets",
+    "app",
+    "apps",
+    "production",
+    "gotchas",
+    "trade-offs",
+    "tradeoffs",
+    "typescript",
+    "javascript",
+    "python",
+    "rust",
+    "golang",
+    "local-first",
   ]);
   const core = terms.filter((t) => !genericModifiers.has(t.toLowerCase()));
-  const selected = core.length >= 2 ? core.slice(0, 3) : terms.slice(0, 2);
+  const selected = core.length >= 2 ? core.slice(0, 2) : core.length === 1 ? [core[0]!, ...terms.filter((t) => t !== core[0]).slice(0, 1)] : terms.slice(0, 2);
   const relaxed = selected.join(" ");
   return relaxed.toLowerCase() === lexical.toLowerCase() ? undefined : relaxed;
 }

@@ -119,7 +119,11 @@ export class GitHubAdapter implements SourceAdapter {
     const started = Date.now();
     try {
       const headers = await githubHeaders();
-      const runQuery = async (qText: string): Promise<GithubRepoItem[]> => {
+      const runQuery = async (
+        qText: string,
+        overrideSort?: "stars" | "updated",
+        perPageOverride?: number,
+      ): Promise<GithubRepoItem[]> => {
         const parts = [qText];
         if (query.filters?.language) {
           parts.push(`language:${query.filters.language}`);
@@ -131,13 +135,13 @@ export class GitHubAdapter implements SourceAdapter {
 
         const params = new URLSearchParams({
           q: parts.join(" "),
-          per_page: String(Math.min(Math.max(query.limit, 1), 25)),
+          per_page: String(perPageOverride ?? Math.min(Math.max(query.limit, 1), 25)),
         });
-        if (query.sort === "popular") {
-          params.set("sort", "stars");
-          params.set("order", "desc");
-        } else if (query.sort === "recent") {
-          params.set("sort", "updated");
+        const sortChoice =
+          overrideSort ??
+          (query.sort === "popular" ? "stars" : query.sort === "recent" ? "updated" : undefined);
+        if (sortChoice) {
+          params.set("sort", sortChoice);
           params.set("order", "desc");
         }
 
@@ -147,19 +151,40 @@ export class GitHubAdapter implements SourceAdapter {
       };
 
       const lexical = toLexicalQuery(query.query, 5) || query.query.trim();
-      let items = await runQuery(lexical);
+      const lexicalTerms = lexical.split(/\s+/).filter(Boolean);
+      const relaxed = relaxLexicalQuery(query.query);
 
-      // Automatic recall fallback if strict multi-word AND query returns sparse results
-      if (items.length < 3) {
-        const relaxed = relaxLexicalQuery(query.query);
-        if (relaxed && relaxed !== lexical) {
-          const extra = await runQuery(relaxed).catch(() => [] as GithubRepoItem[]);
-          const seen = new Set(items.map((r) => r.full_name.toLowerCase()));
-          for (const repo of extra) {
-            if (!seen.has(repo.full_name.toLowerCase())) {
-              seen.add(repo.full_name.toLowerCase());
-              items.push(repo);
-            }
+      // For multi-word queries (>= 3 terms), run a parallel star-sorted flagship query alongside
+      // the exact lexical query (+0ms latency) so established libraries (e.g., yjs/automerge/loro,
+      // scGPT) surface alongside exact niche repos even on a single-call `research brief`.
+      const runParallelFlagship =
+        Boolean(relaxed && relaxed !== lexical && lexicalTerms.length >= 3 && query.sort !== "recent");
+
+      const [primaryItems, flagshipItems] = runParallelFlagship
+        ? await Promise.all([
+            runQuery(lexical),
+            runQuery(relaxed!, "stars", Math.min(6, Math.max(query.limit, 4))).catch(
+              () => [] as GithubRepoItem[],
+            ),
+          ])
+        : [await runQuery(lexical), [] as GithubRepoItem[]];
+
+      const items: GithubRepoItem[] = [...primaryItems];
+      const seen = new Set(items.map((r) => r.full_name.toLowerCase()));
+      for (const repo of flagshipItems) {
+        if (!seen.has(repo.full_name.toLowerCase())) {
+          seen.add(repo.full_name.toLowerCase());
+          items.push(repo);
+        }
+      }
+
+      // Sequential recall fallback only if we didn't already run the parallel relaxed query
+      if (!runParallelFlagship && items.length < 3 && relaxed && relaxed !== lexical) {
+        const extra = await runQuery(relaxed).catch(() => [] as GithubRepoItem[]);
+        for (const repo of extra) {
+          if (!seen.has(repo.full_name.toLowerCase())) {
+            seen.add(repo.full_name.toLowerCase());
+            items.push(repo);
           }
         }
       }
