@@ -71,6 +71,8 @@ Add `--json` to any command for structured JSON output.
 
 ## Development & Evals
 
+See [evals/benchmark-report.md](evals/benchmark-report.md) for blind A/B/C benchmark results (Frontier, Gemini Helium, and GPT-6 Luna — no tools vs. `search_web` vs. `research` CLI) and automated URL verification audits.
+
 ```bash
 pnpm typecheck
 pnpm test
