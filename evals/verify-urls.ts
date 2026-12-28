@@ -29,7 +29,11 @@ function extractUrls(text: string): string[] {
 
 async function checkUrl(url: string): Promise<UrlCheckResult> {
   try {
-    const res = await fetch(url, {
+    // crates.io serves an Ember SPA whose HTML route returns 404 to non-browser UAs;
+    // verify crates via the official JSON API instead.
+    const crateMatch = url.match(/^https?:\/\/crates\.io\/crates\/([A-Za-z0-9_-]+)/i);
+    const targetUrl = crateMatch ? `https://crates.io/api/v1/crates/${crateMatch[1]}` : url;
+    const res = await fetch(targetUrl, {
       method: "GET",
       redirect: "follow",
       headers: { "user-agent": "Mozilla/5.0 research-mcp-eval/0.1" },
