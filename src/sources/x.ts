@@ -491,7 +491,7 @@ interface ArdiaGrokOutput {
 
 async function searchViaArdiaGrok(query: SearchQuery): Promise<ResearchArtifact[]> {
   const sessionDir = await mkdtemp(join(tmpdir(), "research-mcp-grok-"));
-  const grokUrl = process.env.RESEARCH_MCP_GROK_URL?.trim() || "https://grok.com";
+  const grokUrl = process.env.RESEARCH_MCP_GROK_URL?.trim() || "https://x.com/i/grok";
   const handleHint =
     query.filters?.xHandles && query.filters.xHandles.length > 0
       ? ` Focus especially on posts from: ${query.filters.xHandles.join(", ")}.`
@@ -546,7 +546,7 @@ const extractResponse = (tailAnchor) => {
   }
   if (/sign up to continue|sign in to continue|create your account/i.test(body.slice(0, 1800))) {
     return {
-      blocked: 'Grok requires a signed-in account in Ardia (free account works). Sign in once at grok.com (or x.com with RESEARCH_MCP_GROK_URL=https://x.com/i/grok) in Ardia, then re-run --with-x.',
+      blocked: 'Grok requires a signed-in account in Ardia. Sign in once at x.com (or set RESEARCH_MCP_GROK_URL=https://grok.com) in Ardia, then re-run --with-x.',
       after: '',
       urls: [],
     };
@@ -709,7 +709,7 @@ export class XAdapter implements SourceAdapter {
         available: true,
         // Opt-in via --with-x / --sources x by default so routine searches stay ~1s fast
         configured: alwaysOn,
-        backend: `Local Ardia Grok (${process.env.RESEARCH_MCP_GROK_URL?.trim() || "https://grok.com"}, background tab)`,
+        backend: `Local Ardia Grok (${process.env.RESEARCH_MCP_GROK_URL?.trim() || "https://x.com/i/grok"}, background tab)`,
         setupHint: alwaysOn
           ? undefined
           : "Ready at $0 via Ardia Grok — pass `--with-x` or `--sources x` (or set RESEARCH_MCP_ENABLE_ARDIA=1 to include in every search).",

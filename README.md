@@ -63,7 +63,7 @@ Add `--json` to any command for structured JSON output.
 - **Packages** (npm & crates.io search + PyPI `pypi:<pkg>` deep inspection)
 
 **Pluggable X (Twitter) backends (`RESEARCH_MCP_X_PROVIDER=auto|xai|xapi|ardia-grok|ardia|off`):**
-- **Local Ardia Grok (`ardia-grok`, $0):** Automatically detected when `ardia` is installed on the machine. Opt-in per query via `--with-x` / `--sources x` (so default searches stay ~1s fast), or set `RESEARCH_MCP_ENABLE_ARDIA=1` to run on every search. Defaults to `https://grok.com`; set `RESEARCH_MCP_GROK_URL=https://x.com/i/grok` if signed into X in Ardia.
+- **Local Ardia Grok (`ardia-grok`, $0):** Automatically detected when `ardia` is installed on the machine. Opt-in per query via `--with-x` / `--sources x` (so default searches stay ~1s fast), or set `RESEARCH_MCP_ENABLE_ARDIA=1` to run on every search. Defaults to `https://x.com/i/grok` (uses your signed-in `x.com` session in Ardia); set `RESEARCH_MCP_GROK_URL=https://grok.com` to use standalone Grok, or `RESEARCH_MCP_X_PROVIDER=ardia` for direct `x.com/search`.
 - **`XAI_API_KEY`:** xAI Responses API `x_search` (pay-per-use, works headless on any machine).
 - **`X_BEARER_TOKEN`:** Official X API v2 recent search.
 
