@@ -48,36 +48,65 @@ const HF_RESERVED_PREFIXES = new Set([
 ]);
 
 export function normalizeArxivId(raw: string): string | undefined {
-  const cleaned = raw
-    .trim()
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  // Explicit arXiv DOI namespace (10.48550/arXiv.XXXX.XXXXX)
+  const doiArxiv = trimmed.match(/10\.48550\/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?\b/i);
+  if (doiArxiv?.[1]) return doiArxiv[1].toLowerCase();
+
+  // Reject other DOI strings so arbitrary IEEE/Springer DOIs never manufacture arXiv IDs
+  if (/^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(trimmed)) {
+    return undefined;
+  }
+
+  const cleaned = trimmed
     .replace(/^arxiv:/i, "")
     .replace(/^https?:\/\/(?:www\.)?(?:export\.)?arxiv\.org\/(?:abs|pdf|html)\//i, "")
+    .replace(/[?#].*$/, "")
     .replace(/\.pdf$/i, "")
     .replace(/v\d+$/i, "");
   if (/^\d{4}\.\d{4,5}$/.test(cleaned) || /^[a-z-]+\/\d{7}$/i.test(cleaned)) {
     return cleaned.toLowerCase();
   }
-  const doiArxiv = cleaned.match(/10\.48550\/arxiv\.(\d{4}\.\d{4,5})/i);
-  if (doiArxiv?.[1]) return doiArxiv[1].toLowerCase();
-  const inline = cleaned.match(ARXIV_ID_NEW);
-  if (inline?.[1]) return inline[1].toLowerCase();
   return undefined;
 }
 
 export function normalizeGithubRepo(raw: string): string | undefined {
-  const trimmed = raw
-    .trim()
-    .replace(/^github:/i, "")
-    .replace(/^https?:\/\/(?:www\.)?github\.com\//i, "")
-    .replace(/\.git$/i, "");
-  const parts = trimmed.split(/[/?#]/).filter(Boolean);
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  let pathPart: string;
+  if (/^github:/i.test(trimmed)) {
+    pathPart = trimmed.replace(/^github:/i, "");
+  } else if (/^git@github\.com:/i.test(trimmed)) {
+    pathPart = trimmed.replace(/^git@github\.com:/i, "");
+  } else if (/^(?:git\+)?(?:https?|ssh|git):\/\//i.test(trimmed)) {
+    const normalizedScheme = trimmed.replace(/^git\+/i, "").replace(/^ssh:\/\//i, "https://").replace(/^git:\/\//i, "https://");
+    let parsed: URL;
+    try {
+      parsed = new URL(normalizedScheme);
+    } catch {
+      return undefined;
+    }
+    const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+    if (host !== "github.com") return undefined;
+    pathPart = parsed.pathname;
+  } else if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?$/.test(trimmed)) {
+    pathPart = trimmed;
+  } else {
+    return undefined;
+  }
+
+  const parts = pathPart.split(/[/?#]/).filter(Boolean);
   const owner = parts[0];
   const repo = parts[1];
   if (!owner || !repo) return undefined;
   const ownerLower = owner.toLowerCase();
   if (GITHUB_RESERVED_OWNERS.has(ownerLower)) return undefined;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(owner)) return undefined;
   const cleanRepo = repo.replace(/\.git$/i, "").replace(/[.,;:!?]+$/, "");
-  if (!cleanRepo) return undefined;
+  if (!cleanRepo || !/^[A-Za-z0-9_.-]+$/.test(cleanRepo)) return undefined;
   return `${ownerLower}/${cleanRepo.toLowerCase()}`;
 }
 
@@ -136,10 +165,11 @@ export function classifyUrl(rawUrl: string): {
     if (arxivId) {
       const key = `arxiv:${arxivId}`;
       keys.push(key);
+      const isPdf = /\/pdf\//i.test(cleanedUrl);
       return {
         link: {
-          type: cleanedUrl.includes("/pdf/") ? "pdf" : "arxiv",
-          url: `https://arxiv.org/abs/${arxivId}`,
+          type: isPdf ? "pdf" : "arxiv",
+          url: isPdf ? `https://arxiv.org/pdf/${arxivId}.pdf` : `https://arxiv.org/abs/${arxivId}`,
           canonicalKey: key,
         },
         canonicalKeys: keys,
@@ -295,7 +325,8 @@ export function dedupeLinks(links: ArtifactLink[]): ArtifactLink[] {
   const seen = new Set<string>();
   const result: ArtifactLink[] = [];
   for (const link of links) {
-    const key = link.canonicalKey ?? normalizeUrl(link.url) ?? link.url;
+    // Dedupe by destination URL so distinct destinations for the same paper (abs, pdf, HF) are all preserved
+    const key = normalizeUrl(link.url) ?? link.url;
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(link);

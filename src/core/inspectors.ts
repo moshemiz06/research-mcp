@@ -92,14 +92,103 @@ interface GithubRelease {
   html_url?: string;
 }
 
+async function inspectGithubIssue(
+  slug: string,
+  issueNumber: string,
+  maxChars: number,
+): Promise<InspectionResult> {
+  const headers = await githubHeaders();
+  const baseUrl = `https://api.github.com/repos/${slug}/issues/${issueNumber}`;
+  const [issueRes, commentsRes] = await Promise.allSettled([
+    fetchJson<{
+      number: number;
+      title: string;
+      html_url: string;
+      state: string;
+      body?: string | null;
+      created_at: string;
+      updated_at: string;
+      comments: number;
+      user?: { login?: string };
+      labels?: Array<{ name?: string }>;
+      reactions?: { total_count?: number };
+      pull_request?: unknown;
+    }>(baseUrl, { headers }),
+    fetchJson<
+      Array<{
+        user?: { login?: string };
+        body?: string;
+        created_at?: string;
+      }>
+    >(`${baseUrl}/comments?per_page=15`, { headers }),
+  ]);
+
+  if (issueRes.status === "rejected") {
+    throw new Error(`Could not load GitHub issue ${slug}#${issueNumber}: ${String(issueRes.reason)}`);
+  }
+  const issue = issueRes.value;
+  const canonicalKeys = new Set<string>([`ghissue:${slug}#${issue.number}`]);
+  const links: ArtifactLink[] = [
+    { type: "discussion", url: issue.html_url, label: `${issue.pull_request ? "PR" : "Issue"} #${issue.number}` },
+    { type: "github", url: `https://github.com/${slug}`, canonicalKey: `github:${slug}` },
+  ];
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (issue.body) {
+    const extracted = extractLinksAndKeysFromText(issue.body.slice(0, 20_000));
+    links.push(...extracted.links);
+    sections.push({
+      heading: issue.pull_request ? "Pull Request Description" : "Issue Description",
+      content: truncateText(issue.body, Math.floor(maxChars * 0.55)),
+    });
+  }
+
+  if (commentsRes.status === "fulfilled" && Array.isArray(commentsRes.value) && commentsRes.value.length > 0) {
+    const commentLines = commentsRes.value
+      .filter((c) => Boolean(c.body?.trim()))
+      .slice(0, 12)
+      .map((c) => `- **${c.user?.login ?? "anon"}** (${c.created_at?.slice(0, 10) ?? ""}): ${truncateText(c.body!.trim(), 500)}`);
+    if (commentLines.length > 0) {
+      sections.push({
+        heading: `Comments (${commentLines.length} shown)`,
+        content: truncateText(commentLines.join("\n"), Math.floor(maxChars * 0.5)),
+      });
+    }
+  }
+
+  return {
+    target: `ghissue:${slug}#${issue.number}`,
+    kind: "discussion",
+    source: "github_issues",
+    title: `[${slug}#${issue.number}] ${issue.title}`,
+    url: issue.html_url,
+    summary: issue.body ? truncateText(issue.body, 350) : undefined,
+    authors: issue.user?.login ? [issue.user.login] : [],
+    publishedAt: issue.created_at,
+    updatedAt: issue.updated_at,
+    metrics: {
+      likes: issue.reactions?.total_count,
+      comments: issue.comments,
+    },
+    tags: [
+      issue.state,
+      ...(issue.labels ?? []).map((l) => l.name).filter((n): n is string => Boolean(n)),
+    ],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+  };
+}
+
 async function inspectGithubRepo(
   slug: string,
   maxChars: number,
-  options: { path?: string; clean?: boolean } = {},
+  options: { path?: string; ref?: string; clean?: boolean } = {},
 ): Promise<InspectionResult> {
   const headers = await githubHeaders();
   const baseUrl = `https://api.github.com/repos/${slug}`;
   const cleanPath = options.path?.replace(/^\/+|\/+$/g, "");
+  const refQuery = options.ref ? `?ref=${encodeURIComponent(options.ref)}` : "";
 
   if (cleanPath) {
     const encodedPath = cleanPath
@@ -108,9 +197,10 @@ async function inspectGithubRepo(
       .join("/");
     const [repoRes, targetRes] = await Promise.allSettled([
       fetchJson<GithubRepoDetail>(baseUrl, { headers }),
-      fetchJson<GithubContentItem | GithubContentItem[]>(`${baseUrl}/contents/${encodedPath}`, {
-        headers,
-      }),
+      fetchJson<GithubContentItem | GithubContentItem[]>(
+        `${baseUrl}/contents/${encodedPath}${refQuery}`,
+        { headers },
+      ),
     ]);
 
     if (targetRes.status === "rejected") {
@@ -141,7 +231,7 @@ async function inspectGithubRepo(
       const readmeEntry = item.find((e) => e.type === "file" && /^readme(\.md|\.rst|\.txt)?$/i.test(e.name));
       if (readmeEntry?.path) {
         const subReadme = await fetchJson<GithubContentItem>(
-          `${baseUrl}/contents/${readmeEntry.path.split("/").map(encodeURIComponent).join("/")}`,
+          `${baseUrl}/contents/${readmeEntry.path.split("/").map(encodeURIComponent).join("/")}${refQuery}`,
           { headers },
         ).catch(() => undefined);
         if (subReadme?.content) {
@@ -174,7 +264,7 @@ async function inspectGithubRepo(
       }
     }
 
-    const branch = r?.default_branch || "main";
+    const branch = options.ref || r?.default_branch || "main";
     const targetUrl = Array.isArray(item)
       ? `https://github.com/${slug}/tree/${branch}/${cleanPath}`
       : (item.html_url || `https://github.com/${slug}/blob/${branch}/${cleanPath}`);
@@ -699,7 +789,6 @@ async function inspectHuggingFaceCollection(slug: string): Promise<InspectionRes
     if (item.type === "paper") {
       const arxivId = normalizeArxivId(item.id);
       if (arxivId) {
-        canonicalKeys.add(`arxiv:${arxivId}`);
         itemUrl = `https://huggingface.co/papers/${arxivId}`;
         links.push({ type: "arxiv", url: `https://arxiv.org/abs/${arxivId}`, canonicalKey: `arxiv:${arxivId}` });
       }
@@ -762,7 +851,10 @@ async function inspectOpenReviewForum(forumId: string, maxChars: number): Promis
     peerReviewNote = `OpenReview gated unauthenticated peer-review fetching (${err instanceof Error ? err.message : String(err)}). Set OPENREVIEW_TOKEN for API access to full peer reviews, or open https://openreview.net/forum?id=${forumId} in your browser.`;
   }
 
-  const root = notes.find((n) => n.id === forumId) ?? notes[0];
+  const root =
+    notes.find((n) => n.id === forumId) ??
+    notes.find((n) => Boolean(n.content?.title?.value && n.content?.abstract?.value)) ??
+    notes[0];
   if (!root) {
     throw new Error(
       peerReviewNote || `Could not load OpenReview forum ${forumId}`,
@@ -1029,18 +1121,43 @@ export async function inspectArtifact(
     return inspectPypiPackage(pypiMatch[1], maxChars);
   }
 
-  // 2. GitHub repo (supports optional inline /blob/branch/path, /tree/branch/path, github:owner/repo/path, or --path)
-  if (/^(?:github:|https?:\/\/(?:www\.)?github\.com\/)/i.test(trimmed)) {
+  // 2a. GitHub Issue / Pull Request
+  const ghIssuePrefix = trimmed.match(/^ghissue:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/i);
+  if (ghIssuePrefix?.[1] && ghIssuePrefix[2]) {
+    const slug = normalizeGithubRepo(ghIssuePrefix[1]);
+    if (slug) return inspectGithubIssue(slug, ghIssuePrefix[2], maxChars);
+  }
+  if (/^https?:\/\/(?:www\.)?github\.com\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      const segs = u.pathname.split("/").filter(Boolean);
+      const slug = segs[0] && segs[1] ? normalizeGithubRepo(`${segs[0]}/${segs[1]}`) : undefined;
+      if (slug && (segs[2] === "issues" || segs[2] === "pull") && segs[3] && /^\d+$/.test(segs[3])) {
+        return inspectGithubIssue(slug, segs[3], maxChars);
+      }
+      if (slug) {
+        let inlinePath = options.path;
+        let inlineRef: string | undefined;
+        if (!inlinePath && (segs[2] === "blob" || segs[2] === "tree") && segs[3] && segs.length > 4) {
+          inlineRef = decodeURIComponent(segs[3]);
+          inlinePath = segs
+            .slice(4)
+            .map((s) => decodeURIComponent(s))
+            .join("/");
+        }
+        return inspectGithubRepo(slug, maxChars, { path: inlinePath, ref: inlineRef, clean });
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2b. GitHub repo via `github:owner/repo[/path]`
+  if (/^github:/i.test(trimmed)) {
     const slug = normalizeGithubRepo(trimmed);
     if (slug) {
-      let inlinePath = options.path;
-      if (!inlinePath) {
-        const urlPathMatch = trimmed.match(
-          /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(?:blob|tree)\/[^/]+\/(.+)$/i,
-        );
-        const prefixPathMatch = trimmed.match(/^github:[^/]+\/[^/]+\/(.+)$/i);
-        inlinePath = urlPathMatch?.[1] || prefixPathMatch?.[1];
-      }
+      const prefixPathMatch = trimmed.match(/^github:[^/]+\/[^/]+\/(.+)$/i);
+      const inlinePath = options.path || prefixPathMatch?.[1];
       return inspectGithubRepo(slug, maxChars, { path: inlinePath, clean });
     }
   }

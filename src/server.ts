@@ -67,7 +67,10 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         sort: z.enum(SORT_MODES).default("relevance").describe("Ranking mode."),
         limit: z.number().int().min(3).max(25).default(10).describe("Total clusters to include."),
         inspectTop: z.number().int().min(1).max(5).default(3).describe("Top clusters to deep-inspect."),
-        maxChars: z.number().int().min(3000).max(30000).default(12000).describe("Total character budget."),
+        maxChars: z.number().int().min(1500).max(30000).default(12000).describe("Total character budget."),
+        language: z.string().optional().describe("Optional GitHub language filter."),
+        arxivCategory: z.string().optional().describe("Optional arXiv category filter."),
+        xHandles: z.array(z.string()).optional().describe("Optional X/Twitter handles when X is enabled."),
       },
     },
     async (args) => {
@@ -81,6 +84,11 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         limit: args.limit,
         inspectTop: args.inspectTop,
         maxChars: args.maxChars,
+        filters: {
+          language: args.language,
+          arxivCategory: args.arxivCategory,
+          xHandles: args.xHandles,
+        },
       });
       return {
         content: [{ type: "text", text: formatBriefOutput(result) }],
@@ -293,6 +301,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .describe("Topic query or watch ID (required for add_watch/remove_watch, optional filter for check)."),
         domain: z.enum(DOMAINS).default("auto").describe("Domain for add_watch."),
         recency: z.enum(RECENCY).default("month").describe("Recency window for add_watch."),
+        includeX: z.boolean().default(false).describe("For add_watch: include X/Twitter on radar checks."),
         peek: z.boolean().default(false).describe("For check: preview unseen items without marking them seen."),
         limit: z.number().int().min(1).max(25).default(8).describe("Max unseen items per watch."),
       },
@@ -306,7 +315,11 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         if (!args.topic?.trim()) {
           return { isError: true, content: [{ type: "text", text: "topic is required for add_watch" }] };
         }
-        const w = await addWatch(args.topic, { domain: args.domain, recency: args.recency });
+        const w = await addWatch(args.topic, {
+          domain: args.domain,
+          recency: args.recency,
+          includeX: args.includeX,
+        });
         return { content: [{ type: "text", text: `Added watch "${w.query}" (\`${w.id}\`).` }] };
       }
       if (args.action === "remove_watch") {

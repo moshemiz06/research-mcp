@@ -259,8 +259,10 @@ export class HuggingFaceAdapter implements SourceAdapter {
           url: `https://huggingface.co/${model.id}`,
           summary: [
             model.pipeline_tag ? `Task: ${model.pipeline_tag}` : null,
-            model.downloads !== undefined ? `${model.downloads.toLocaleString()} downloads` : null,
-            model.likes !== undefined ? `${model.likes} likes` : null,
+            typeof model.downloads === "number"
+              ? `${model.downloads.toLocaleString()} downloads`
+              : null,
+            typeof model.likes === "number" ? `${model.likes} likes` : null,
           ]
             .filter(Boolean)
             .join(" · "),
@@ -268,8 +270,8 @@ export class HuggingFaceAdapter implements SourceAdapter {
           publishedAt: model.createdAt,
           updatedAt: model.lastModified,
           metrics: {
-            downloads: model.downloads,
-            likes: model.likes,
+            downloads: typeof model.downloads === "number" ? model.downloads : undefined,
+            likes: typeof model.likes === "number" ? model.likes : undefined,
           },
           tags: (model.tags ?? []).filter((t) => !t.startsWith("region:")).slice(0, 8),
           links: dedupeLinks(links),
@@ -314,8 +316,10 @@ export class HuggingFaceAdapter implements SourceAdapter {
           summary: truncateText(
             ds.description ||
               [
-                ds.downloads !== undefined ? `${ds.downloads.toLocaleString()} downloads` : null,
-                ds.likes !== undefined ? `${ds.likes} likes` : null,
+                typeof ds.downloads === "number"
+                  ? `${ds.downloads.toLocaleString()} downloads`
+                  : null,
+                typeof ds.likes === "number" ? `${ds.likes} likes` : null,
               ]
                 .filter(Boolean)
                 .join(" · ") ||
@@ -326,8 +330,8 @@ export class HuggingFaceAdapter implements SourceAdapter {
           publishedAt: ds.createdAt,
           updatedAt: ds.lastModified,
           metrics: {
-            downloads: ds.downloads,
-            likes: ds.likes,
+            downloads: typeof ds.downloads === "number" ? ds.downloads : undefined,
+            likes: typeof ds.likes === "number" ? ds.likes : undefined,
           },
           tags: (ds.tags ?? []).filter((t) => !t.startsWith("region:")).slice(0, 8),
           links: dedupeLinks(links),
@@ -393,10 +397,11 @@ export class HuggingFaceAdapter implements SourceAdapter {
         const itemLabels: string[] = [];
         for (const item of (col.items ?? []).slice(0, 8)) {
           if (!item.id) continue;
+          // Keep collection members as links ONLY (not canonicalKeys) so a collection never collapses
+          // independent papers/models into one cluster or marks unrelated papers seen in radar.
           if (item.type === "paper") {
             const arxivId = normalizeArxivId(item.id);
             if (arxivId) {
-              canonicalKeys.add(`arxiv:${arxivId}`);
               links.push({
                 type: "arxiv",
                 url: `https://arxiv.org/abs/${arxivId}`,

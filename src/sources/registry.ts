@@ -166,7 +166,7 @@ export class SourceRegistry {
       return { resolvedDomain, selected, skippedUnconfigured: [] };
     }
 
-    const candidateIds = DOMAIN_DEFAULT_SOURCES[resolvedDomain];
+    const candidateIds = DOMAIN_DEFAULT_SOURCES[resolvedDomain] ?? DOMAIN_DEFAULT_SOURCES.general;
     const selected: SourceAdapter[] = [];
     const skippedUnconfigured: SourceId[] = [];
 

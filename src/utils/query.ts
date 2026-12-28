@@ -159,15 +159,30 @@ export function stemToken(raw: string): string {
 
 export function tokenizeStemmed(text: string): Set<string> {
   const out = new Set<string>();
-  const rawTokens = text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 2);
-  for (const t of rawTokens) {
-    out.add(t);
-    out.add(stemToken(t));
+  const addTokensFrom = (input: string) => {
+    const rawTokens = input
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2 || /^\d+$/.test(t));
+    for (const t of rawTokens) {
+      out.add(t);
+      out.add(stemToken(t));
+    }
+  };
+
+  // Retain original tokens
+  addTokensFrom(text);
+
+  // Also apply identical phrase replacements as expandQueryConcepts so exact phrases match their canonical forms
+  let phrased = text;
+  for (const [pattern, token] of PHRASE_REPLACEMENTS) {
+    phrased = phrased.replace(pattern, ` ${token} `);
   }
-  // Also preserve concatenated hyphenated tokens like "fine-tuning" -> "finetun"
+  if (phrased !== text) {
+    addTokensFrom(phrased);
+  }
+
+  // Preserve concatenated hyphenated tokens like "fine-tuning" -> "finetun"
   const hyphenated = text.toLowerCase().match(/[a-z0-9]+-[a-z0-9]+/g) ?? [];
   for (const h of hyphenated) {
     const joined = h.replace(/-/g, "");
@@ -288,43 +303,63 @@ const GENERIC_PREFIX_TOKENS = new Set([
  * Computes conservative normalized title fingerprints for fuzzy cross-source clustering
  * (e.g., matching an OpenReview paper with its arXiv preprint, HF entry, or HN thread).
  */
-export function extractTitleFingerprints(rawTitle: string): {
+export function extractTitleFingerprints(
+  rawTitle: string,
+  options: { isSocialPost?: boolean } = {},
+): {
   fullTitleKey?: string;
   namedPrefixKey?: string;
+  /** Significant tokens from the title (including version digits). */
   significantTokens: Set<string>;
+  /** Significant tokens from the remainder AFTER the ":" prefix, for independent overlap checks. */
+  remainderTokens: Set<string>;
 } {
-  const cleaned = rawTitle
-    .replace(TITLE_PREFIX_STRIP, "")
-    .replace(/\s+—\s+@?\S+.*$/, "") // strip trailing "— @handle" from social posts
-    .trim();
+  let cleaned = rawTitle.replace(TITLE_PREFIX_STRIP, "").trim();
+  // Only strip trailing social author attribution ("— @handle" or "— Name (@handle)"), never normal paper subtitles
+  if (options.isSocialPost || /\s+—\s+(?:@\S+|.+?\(@\S+\))$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\s+—\s+(?:@\S+|.+?\(@\S+\))$/, "").trim();
+  }
 
   const words = cleaned
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 2 && !STOPWORDS.has(w));
+    .filter((w) => (w.length >= 2 || /^\d+$/.test(w)) && !STOPWORDS.has(w));
   const significantTokens = new Set(words.map(stemToken));
 
-  // Full normalized title key (requires >= 4 significant words and >= 22 chars)
+  // Full normalized title key (requires >= 4 significant tokens and >= 22 chars; keeps version digits like "2" vs "3")
   const joined = words.join(" ");
   const fullTitleKey = words.length >= 4 && joined.length >= 22 ? `title:${joined}` : undefined;
 
   // Named project/paper prefix before ":" (e.g., "SkillOrchestra: ...", "MS-Eval: ...", "TANGO: ...")
   let namedPrefixKey: string | undefined;
+  let remainderTokens = new Set<string>(significantTokens);
   const colonIdx = cleaned.indexOf(":");
   if (colonIdx >= 3 && colonIdx <= 32) {
     const rawPrefix = cleaned.slice(0, colonIdx).trim();
+    const rawRemainder = cleaned.slice(colonIdx + 1).trim();
     const normPrefix = rawPrefix.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const prefixWords = rawPrefix
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
     const hasDistinctiveShape =
-      /[A-Z]{2,}|[a-z][A-Z]|[-0-9]/.test(rawPrefix) || normPrefix.length >= 8;
-    const prefixWords = rawPrefix.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      /[A-Z]{2,}|[a-z][A-Z]|[-0-9]/.test(rawPrefix) ||
+      (prefixWords.length === 1 && normPrefix.length >= 8);
     const isGeneric =
-      prefixWords.length === 1 && GENERIC_PREFIX_TOKENS.has(prefixWords[0]!);
+      prefixWords.length === 1
+        ? GENERIC_PREFIX_TOKENS.has(prefixWords[0]!)
+        : prefixWords.every((w) => GENERIC_PREFIX_TOKENS.has(w) || STOPWORDS.has(w));
     if (normPrefix.length >= 4 && prefixWords.length <= 3 && hasDistinctiveShape && !isGeneric) {
       namedPrefixKey = `name:${normPrefix}`;
+      const remWords = rawRemainder
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => (w.length >= 2 || /^\d+$/.test(w)) && !STOPWORDS.has(w));
+      remainderTokens = new Set(remWords.map(stemToken));
     }
   }
 
-  return { fullTitleKey, namedPrefixKey, significantTokens };
+  return { fullTitleKey, namedPrefixKey, significantTokens, remainderTokens };
 }
 
 /**

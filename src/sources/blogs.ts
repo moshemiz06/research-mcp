@@ -205,12 +205,19 @@ export function parseFeedXml(xml: string, feed: BlogFeedConfig): CachedBlogEntry
 async function loadAllFeeds(): Promise<BlogFeedConfig[]> {
   try {
     const raw = await readFile(userFeedsPath(), "utf8");
-    const extra = JSON.parse(raw) as BlogFeedConfig[];
+    const extra = JSON.parse(raw) as unknown[];
     if (Array.isArray(extra)) {
-      return [
-        ...DEFAULT_BLOG_FEEDS,
-        ...extra.filter((f) => f && typeof f.name === "string" && typeof f.url === "string"),
-      ];
+      const validExtra: BlogFeedConfig[] = [];
+      for (const item of extra) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        if (typeof obj.name !== "string" || typeof obj.url !== "string") continue;
+        const tags = Array.isArray(obj.tags)
+          ? obj.tags.filter((t): t is string => typeof t === "string")
+          : [];
+        validExtra.push({ name: obj.name, url: obj.url, tags });
+      }
+      return [...DEFAULT_BLOG_FEEDS, ...validExtra];
     }
   } catch {
     // No custom user feeds file
@@ -218,28 +225,37 @@ async function loadAllFeeds(): Promise<BlogFeedConfig[]> {
   return DEFAULT_BLOG_FEEDS;
 }
 
-let inMemoryEntries: { updatedAt: number; entries: CachedBlogEntry[] } | undefined;
+const RETRY_TTL_MS = 5 * 60 * 1000; // 5 minutes when refresh had failures
+let inMemoryEntries: { updatedAt: number; ttlMs: number; entries: CachedBlogEntry[] } | undefined;
 
-async function getBlogIndex(): Promise<{ entries: CachedBlogEntry[]; fromCache: boolean }> {
+async function getBlogIndex(): Promise<{
+  entries: CachedBlogEntry[];
+  fromCache: boolean;
+  warning?: string;
+}> {
   const now = Date.now();
-  if (inMemoryEntries && now - inMemoryEntries.updatedAt < CACHE_TTL_MS) {
+  if (inMemoryEntries && now - inMemoryEntries.updatedAt < inMemoryEntries.ttlMs) {
     return { entries: inMemoryEntries.entries, fromCache: true };
   }
 
-  // Try disk cache
+  // Load prior disk cache (even if expired, so failed feeds can fall back to their last good entries)
   const cachePath = cacheFilePath();
+  let priorCache: DiskBlogCache | undefined;
   try {
     const raw = await readFile(cachePath, "utf8");
     const parsed = JSON.parse(raw) as DiskBlogCache;
-    if (parsed.updatedAt && Array.isArray(parsed.entries) && now - parsed.updatedAt < CACHE_TTL_MS) {
-      inMemoryEntries = parsed;
-      return { entries: parsed.entries, fromCache: true };
+    if (parsed.updatedAt && Array.isArray(parsed.entries)) {
+      priorCache = parsed;
+      if (parsed.entries.length > 0 && now - parsed.updatedAt < CACHE_TTL_MS) {
+        inMemoryEntries = { updatedAt: parsed.updatedAt, ttlMs: CACHE_TTL_MS, entries: parsed.entries };
+        return { entries: parsed.entries, fromCache: true };
+      }
     }
   } catch {
-    // Cache miss or corrupt
+    // Cache miss or unreadable
   }
 
-  // Refresh in parallel
+  // Refresh feeds in parallel, preserving prior entries per feed on failure
   const feeds = await loadAllFeeds();
   const settled = await Promise.allSettled(
     feeds.map(async (feed) => {
@@ -247,23 +263,50 @@ async function getBlogIndex(): Promise<{ entries: CachedBlogEntry[]; fromCache: 
         headers: { accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" },
         timeoutMs: 8_000,
       });
-      return parseFeedXml(xml, feed);
+      return { feed, entries: parseFeedXml(xml, feed) };
     }),
   );
 
   const entries: CachedBlogEntry[] = [];
-  for (const res of settled) {
-    if (res.status === "fulfilled") {
-      entries.push(...res.value);
+  let succeededCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < feeds.length; i++) {
+    const feed = feeds[i]!;
+    const res = settled[i]!;
+    if (res.status === "fulfilled" && res.value.entries.length > 0) {
+      succeededCount += 1;
+      entries.push(...res.value.entries);
+    } else {
+      failedCount += 1;
+      // Preserve last known entries for this feed if available
+      const fallback = (priorCache?.entries ?? []).filter((e) => e.feedName === feed.name);
+      entries.push(...fallback);
     }
   }
 
+  // Never poison disk cache with an empty snapshot during a total outage
+  if (succeededCount === 0) {
+    const fallbackEntries = priorCache?.entries ?? [];
+    inMemoryEntries = { updatedAt: now, ttlMs: RETRY_TTL_MS, entries: fallbackEntries };
+    return {
+      entries: fallbackEntries,
+      fromCache: fallbackEntries.length > 0,
+      warning: `All ${feeds.length} blog feeds failed to refresh${fallbackEntries.length > 0 ? " (serving stale cache)" : ""}`,
+    };
+  }
+
+  const ttlMs = failedCount > 0 ? RETRY_TTL_MS : CACHE_TTL_MS;
   const snapshot: DiskBlogCache = { updatedAt: now, entries };
-  inMemoryEntries = snapshot;
+  inMemoryEntries = { updatedAt: now, ttlMs, entries };
   await mkdir(dirname(cachePath), { recursive: true }).catch(() => undefined);
   await writeFile(cachePath, JSON.stringify(snapshot), "utf8").catch(() => undefined);
 
-  return { entries, fromCache: false };
+  return {
+    entries,
+    fromCache: false,
+    warning: failedCount > 0 ? `${failedCount}/${feeds.length} blog feeds failed to refresh` : undefined,
+  };
 }
 
 export class BlogsAdapter implements SourceAdapter {
@@ -291,7 +334,7 @@ export class BlogsAdapter implements SourceAdapter {
   async search(query: SearchQuery): Promise<SourceSearchResult> {
     const started = Date.now();
     try {
-      const { entries, fromCache } = await getBlogIndex();
+      const { entries, fromCache, warning } = await getBlogIndex();
       const concepts = expandQueryConcepts(query.query);
       const cutoff = recencyToCutoffDate(query.recency);
 
@@ -372,6 +415,7 @@ export class BlogsAdapter implements SourceAdapter {
         artifacts,
         durationMs: Date.now() - started,
         backend: fromCache ? "disk cache" : "fresh fetch",
+        warning,
       };
     } catch (err) {
       return {

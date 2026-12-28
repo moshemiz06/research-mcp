@@ -1,0 +1,309 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../src/cli.js";
+import { ResearchEngine } from "../src/core/engine.js";
+import { clusterAndRankArtifacts } from "../src/core/linker.js";
+import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
+import { formatBriefOutput } from "../src/format.js";
+import { SourceRegistry } from "../src/sources/registry.js";
+import { unwrapArdiaJson } from "../src/sources/x.js";
+import type { ResearchArtifact, SourceAdapter } from "../src/types.js";
+import {
+  classifyUrl,
+  dedupeLinks,
+  normalizeArxivId,
+  normalizeGithubRepo,
+} from "../src/utils/identifiers.js";
+
+describe("regression suite from code review", () => {
+  it("unwraps Ardia CLI 0.2.x {success,data:{value,logs},error} envelopes and throws on failure", () => {
+    const ok = unwrapArdiaJson<{ answer: string }>(
+      JSON.stringify({
+        success: true,
+        data: { value: { answer: "hello" }, logs: [] },
+        error: null,
+      }),
+    );
+    expect(ok).toEqual({ answer: "hello" });
+
+    expect(() =>
+      unwrapArdiaJson(
+        JSON.stringify({
+          success: false,
+          data: null,
+          error: { message: "Tab closed" },
+        }),
+      ),
+    ).toThrow("Tab closed");
+  });
+
+  it("scores exact multi-word phrase matches symmetrically (machine learning, MCP, LLM, open source)", () => {
+    const pairs: Array<[string, string]> = [
+      ["machine learning", "A Practical Guide to Machine Learning"],
+      ["Model Context Protocol", "Building a Model Context Protocol Server"],
+      ["Large Language Models", "Evaluating Large Language Models on Code"],
+      ["open source", "An Open Source Toolkit for Science"],
+    ];
+
+    for (const [query, title] of pairs) {
+      const art: ResearchArtifact = {
+        id: `test:${query}`,
+        kind: "paper",
+        source: "arxiv",
+        title,
+        url: "https://example.com/1",
+        summary: title,
+        authors: [],
+        metrics: {},
+        tags: [],
+        links: [],
+        canonicalKeys: [`test:${query}`],
+        sourceRank: 0,
+      };
+      const clusters = clusterAndRankArtifacts([art], { query, sort: "relevance" });
+      expect(clusters).toHaveLength(1);
+      expect(clusters[0]!.relevance).toBeGreaterThanOrEqual(0.95);
+    }
+  });
+
+  it("does not falsely fuzzy-merge unrelated papers with generic prefixes, distinct versions, em-dash subtitles, or distinct arXiv IDs", () => {
+    const mk = (id: string, title: string, key: string): ResearchArtifact => ({
+      id,
+      kind: "paper",
+      source: "arxiv",
+      title,
+      url: `https://arxiv.org/abs/${id}`,
+      summary: title,
+      authors: [],
+      metrics: {},
+      tags: [],
+      links: [],
+      canonicalKeys: [key],
+      sourceRank: 0,
+    });
+
+    const c1 = clusterAndRankArtifacts(
+      [
+        mk("1", "Deep Learning: Forest Mapping", "arxiv:2601.00001"),
+        mk("2", "Deep Learning: Cardiac Imaging", "arxiv:2601.00002"),
+      ],
+      { query: "deep learning", sort: "relevance" },
+    );
+    expect(c1).toHaveLength(2);
+
+    const c2 = clusterAndRankArtifacts(
+      [
+        mk("3", "Llama 2: Open Foundation Models", "arxiv:2307.09288"),
+        mk("4", "Llama 3: Open Foundation Models", "arxiv:2407.21783"),
+      ],
+      { query: "llama foundation models", sort: "relevance" },
+    );
+    expect(c2).toHaveLength(2);
+
+    const c3 = clusterAndRankArtifacts(
+      [
+        mk("5", "A Survey of Modern Database Systems — Storage Engines", "arxiv:2602.00001"),
+        mk("6", "A Survey of Modern Database Systems — Query Optimizers", "arxiv:2602.00002"),
+      ],
+      { query: "database systems survey", sort: "relevance" },
+    );
+    expect(c3).toHaveLength(2);
+  });
+
+  it("validates GitHub hosts, handles git+https URLs, rejects IEEE DOIs as arXiv IDs, and preserves distinct paper links", () => {
+    expect(normalizeGithubRepo("https://gitlab.com/acme/project")).toBeUndefined();
+    expect(normalizeGithubRepo("git+https://github.com/MyOrg/OtherRepo.git")).toBe(
+      "myorg/otherrepo",
+    );
+    expect(normalizeGithubRepo("git@github.com:MyOrg/OtherRepo.git")).toBe("myorg/otherrepo");
+
+    expect(normalizeArxivId("10.1109/demo.2019.01234")).toBeUndefined();
+    expect(normalizeArxivId("https://doi.org/10.1109/demo.2019.01234")).toBeUndefined();
+    expect(normalizeArxivId("10.48550/arXiv.2606.13707")).toBe("2606.13707");
+
+    const pdf = classifyUrl("https://arxiv.org/pdf/2606.13707.pdf");
+    expect(pdf.link.type).toBe("pdf");
+    expect(pdf.link.url).toBe("https://arxiv.org/pdf/2606.13707.pdf");
+
+    const deduped = dedupeLinks([
+      { type: "arxiv", url: "https://arxiv.org/abs/2606.13707", canonicalKey: "arxiv:2606.13707" },
+      { type: "pdf", url: "https://arxiv.org/pdf/2606.13707.pdf", canonicalKey: "arxiv:2606.13707" },
+      {
+        type: "huggingface",
+        url: "https://huggingface.co/papers/2606.13707",
+        canonicalKey: "arxiv:2606.13707",
+      },
+    ]);
+    expect(deduped).toHaveLength(3);
+  });
+
+  it("isolates throwing adapters via Promise.allSettled and enforces unified recency cutoff", async () => {
+    const crashing: SourceAdapter = {
+      id: "huggingface",
+      name: "Crashing HF",
+      description: "throws",
+      domains: ["ai"],
+      async getStatus() {
+        return { id: "huggingface", name: "Crashing HF", available: true, configured: true, domains: ["ai"] };
+      },
+      async search() {
+        throw new Error("simulated null crash");
+      },
+    };
+    const healthy: SourceAdapter = {
+      id: "github",
+      name: "Healthy GH",
+      description: "ok",
+      domains: ["ai"],
+      async getStatus() {
+        return { id: "github", name: "Healthy GH", available: true, configured: true, domains: ["ai"] };
+      },
+      async search() {
+        return {
+          source: "github",
+          durationMs: 2,
+          artifacts: [
+            {
+              id: "github:org/stale",
+              kind: "repo",
+              source: "github",
+              title: "org/stale",
+              url: "https://github.com/org/stale",
+              summary: "Old agent repo",
+              authors: [],
+              updatedAt: "2003-01-01T00:00:00Z",
+              metrics: { stars: 10 },
+              tags: [],
+              links: [],
+              canonicalKeys: ["github:org/stale"],
+              sourceRank: 0,
+            },
+            {
+              id: "github:org/fresh",
+              kind: "repo",
+              source: "github",
+              title: "org/fresh",
+              url: "https://github.com/org/fresh",
+              summary: "Fresh agent orchestration repo",
+              authors: [],
+              updatedAt: new Date().toISOString(),
+              metrics: { stars: 50 },
+              tags: [],
+              links: [],
+              canonicalKeys: ["github:org/fresh"],
+              sourceRank: 1,
+            },
+          ],
+        };
+      },
+    };
+
+    const engine = new ResearchEngine(new SourceRegistry([crashing, healthy]));
+    const out = await engine.search({ query: "agent orchestration", domain: "ai", recency: "week" });
+    expect(out.clusters.map((c) => c.primary.id)).toEqual(["github:org/fresh"]);
+    expect(out.sourceStats.find((s) => s.source === "huggingface")?.warning).toContain(
+      "simulated null crash",
+    );
+  });
+
+  it("preserves concurrent watches, surfaces total outages without advancing lastCheckedAt, and throws on corrupt radar JSON", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "research-mcp-radar-reg-"));
+    const statePath = join(dir, "state.json");
+    try {
+      await addWatch("topic one", { statePath });
+
+      // Simulate a concurrent watch add happening DURING the search call
+      const slowAdapter: SourceAdapter = {
+        id: "github",
+        name: "Slow GH",
+        description: "slow",
+        domains: ["general"],
+        async getStatus() {
+          return { id: "github", name: "Slow GH", available: true, configured: true, domains: ["general"] };
+        },
+        async search() {
+          await addWatch("topic two", { statePath });
+          return {
+            source: "github",
+            durationMs: 5,
+            artifacts: [],
+            warning: "network down",
+          };
+        },
+      };
+
+      const engine = new ResearchEngine(new SourceRegistry([slowAdapter]));
+      const out = await runRadar(engine, { statePath, topic: "topic one" });
+      expect(out.reports[0]!.allSourcesFailed).toBe(true);
+
+      const saved = await loadRadarState(statePath);
+      // Concurrent watch "topic two" survived, and failed "topic one" did not advance lastCheckedAt
+      expect(saved.watches.map((w) => w.query).sort()).toEqual(["topic one", "topic two"]);
+      expect(saved.watches.find((w) => w.query === "topic one")?.lastCheckedAt).toBeUndefined();
+
+      // Corrupt JSON throws cleanly instead of silently wiping state
+      await writeFile(statePath, "{not valid json", "utf8");
+      await expect(loadRadarState(statePath)).rejects.toThrow("invalid JSON");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("strictly enforces the brief maxChars budget and validates CLI flags", async () => {
+    const longText = "x".repeat(4000);
+    const makeDive = (i: number) => ({
+      cluster: {
+        primary: {
+          id: `arxiv:2601.0000${i}`,
+          kind: "paper" as const,
+          source: "arxiv" as const,
+          title: `Paper ${i}: Agent Orchestration`,
+          url: `https://arxiv.org/abs/2601.0000${i}`,
+          summary: longText,
+          authors: [],
+          metrics: {},
+          tags: [],
+          links: [],
+          canonicalKeys: [`arxiv:2601.0000${i}`],
+        },
+        corroborations: [],
+        sources: ["arxiv" as const],
+        canonicalKeys: [`arxiv:2601.0000${i}`],
+        allLinks: [],
+        relevance: 0.9,
+        score: 5,
+      },
+      inspection: {
+        target: `arxiv:2601.0000${i}`,
+        kind: "paper" as const,
+        source: "arxiv" as const,
+        title: `Paper ${i}`,
+        url: `https://arxiv.org/abs/2601.0000${i}`,
+        links: [],
+        canonicalKeys: [`arxiv:2601.0000${i}`],
+        sections: [{ heading: "Abstract", content: longText }],
+      },
+    });
+
+    const rendered = formatBriefOutput({
+      query: "agent orchestration",
+      resolvedDomain: "ai",
+      sourcesQueried: ["arxiv"],
+      totalArtifacts: 5,
+      maxChars: 3000,
+      deepDives: [makeDive(1), makeDive(2), makeDive(3), makeDive(4), makeDive(5)],
+      additionalResults: [],
+      warnings: [],
+    });
+    expect(rendered.length).toBeLessThanOrEqual(3000);
+
+    await expect(runCli(["search", "test", "--sources", "--json"])).rejects.toThrow(
+      'Flag "--sources" requires a value',
+    );
+    await expect(runCli(["watch", "add", "test", "--domain", "notadomain"])).rejects.toThrow(
+      'Invalid --domain "notadomain"',
+    );
+  });
+});

@@ -176,7 +176,16 @@ export class DatasetsAdapter implements SourceAdapter {
           }
         }
 
-        const kind = meta?.resource_type?.type === "software" ? "repo" : "dataset";
+        const resType = meta?.resource_type?.type?.toLowerCase();
+        const kind: ResearchArtifact["kind"] =
+          resType === "software"
+            ? "repo"
+            : resType === "publication" ||
+                resType === "preprint" ||
+                resType === "poster" ||
+                resType === "presentation"
+              ? "paper"
+              : "dataset";
         artifacts.push({
           id: `zenodo:${rec.id}`,
           kind,

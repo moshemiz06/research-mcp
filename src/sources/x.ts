@@ -56,14 +56,36 @@ export async function resolveXBackend(): Promise<XBackend> {
   return "none";
 }
 
-function unwrapArdiaJson<T>(stdout: string): T {
+export function unwrapArdiaJson<T>(stdout: string): T {
   const cleaned = stdout
     .replace(/^<<<UNTRUSTED_PAGE_CONTENT[^>]*>>>.*$/gm, "")
-    .replace(/^<<<END_UNTRUSTED_PAGE_CONTENT>>>.*$/gm, "")
+    .replace(/^<<<END_UNTRUSTED_PAGE_CONTENT[^>]*>>>.*$/gm, "")
     .trim();
-  const parsed = JSON.parse(cleaned) as T | { result?: T };
-  if (parsed && typeof parsed === "object" && "result" in parsed && (parsed as { result?: T }).result !== undefined) {
-    return (parsed as { result: T }).result;
+  const parsed = JSON.parse(cleaned) as unknown;
+
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+    // Ardia CLI 0.2.x envelope: { success: boolean, data: { value, logs }, error: ... }
+    if ("success" in obj) {
+      if (obj.success === false) {
+        const errDetail =
+          typeof obj.error === "string"
+            ? obj.error
+            : obj.error && typeof obj.error === "object" && "message" in obj.error
+              ? String((obj.error as { message: unknown }).message)
+              : JSON.stringify(obj.error ?? "Ardia command failed");
+        throw new Error(errDetail);
+      }
+      if (obj.data && typeof obj.data === "object" && "value" in (obj.data as Record<string, unknown>)) {
+        return (obj.data as { value: T }).value;
+      }
+      if ("data" in obj && obj.data !== undefined) {
+        return obj.data as T;
+      }
+    }
+    if ("result" in obj && obj.result !== undefined) {
+      return obj.result as T;
+    }
   }
   return parsed as T;
 }
@@ -413,7 +435,8 @@ return rows;
       timeout: 25_000,
     });
 
-    const rows = unwrapArdiaJson<ArdiaTweetRow[]>(stdout) ?? [];
+    const rawRows = unwrapArdiaJson<unknown>(stdout);
+    const rows = Array.isArray(rawRows) ? (rawRows as ArdiaTweetRow[]) : [];
 
     return rows.map((row, idx) => {
       const handle = row.handle || "unknown";
@@ -481,6 +504,8 @@ async function searchViaArdiaGrok(query: SearchQuery): Promise<ResearchArtifact[
     `Search X (Twitter) for the highest-signal technical posts, threads, benchmarks, open-source repos, datasets, and papers about: "${query.query}".${handleHint}${recencyHint}`,
     `List up to ${Math.min(Math.max(query.limit, 1), 10)} concrete findings. For each item include the author @handle, a 1-2 sentence technical takeaway, and direct links to the X post and any GitHub/arXiv/Hugging Face URLs mentioned.`,
   ].join(" ");
+  // Anchor on the END of the prompt so we never mistake the echoed prompt itself for Grok's answer
+  const promptTailAnchor = prompt.slice(-44);
 
   const script = `
 await page.goto(${JSON.stringify(grokUrl)}, { waitUntil: 'domcontentloaded' });
@@ -509,22 +534,49 @@ await page.click(inputSel);
 await page.fill(inputSel, ${JSON.stringify(prompt)});
 await page.press(inputSel, 'Enter');
 
+const extractResponse = (tailAnchor) => {
+  const filterUrl = (h) =>
+    /^https?:\\/\\//i.test(h) &&
+    !/grok\\.com\\/(?:$|\\?|sign|login|privacy|terms)|x\\.com\\/(?:home|explore|i\\/grok|tos|privacy)/i.test(h);
+
+  // Prefer explicit markdown / response container elements if present
+  const respNodes = Array.from(
+    document.querySelectorAll('.response-content-markdown, [data-testid*="assistant"], [class*="message-bubble"]')
+  ).filter((el) => {
+    const t = (el.innerText || '').trim();
+    return t.length > 0 && !t.includes(tailAnchor);
+  });
+
+  if (respNodes.length > 0) {
+    const lastNode = respNodes[respNodes.length - 1];
+    const text = (lastNode.innerText || '').trim();
+    const urls = Array.from(lastNode.querySelectorAll('a[href]'))
+      .map((a) => a.getAttribute('href') || '')
+      .filter(filterUrl);
+    return { after: text, urls: Array.from(new Set(urls)) };
+  }
+
+  // Fallback: take only text strictly AFTER the END of the submitted prompt
+  const body = document.body?.innerText || '';
+  const idx = body.lastIndexOf(tailAnchor);
+  if (idx < 0) return { after: '', urls: [] };
+  const after = body
+    .slice(idx + tailAnchor.length)
+    .replace(/^(?:Thinking|Searching|Thought for \\d+s|\\s)+/i, '')
+    .trim();
+  const urls = Array.from(document.querySelectorAll('main a[href], article a[href]'))
+    .map((a) => a.getAttribute('href') || '')
+    .filter(filterUrl);
+  return { after, urls: Array.from(new Set(urls)) };
+};
+
 let lastText = '';
 let stableTicks = 0;
 const start = Date.now();
 while (Date.now() - start < 26000) {
   await new Promise(r => setTimeout(r, 1500));
-  const snap = await page.evaluate((promptPrefix) => {
-    const body = document.body?.innerText || '';
-    const idx = body.lastIndexOf(promptPrefix);
-    const after = idx >= 0 ? body.slice(idx + promptPrefix.length).trim() : '';
-    const urls = Array.from(document.querySelectorAll('a[href]'))
-      .map(a => a.getAttribute('href') || '')
-      .filter(h => /^https?:\\/\\//i.test(h) && !/grok\\.com\\/(?:$|\\?)|x\\.com\\/(?:home|explore|i\\/grok)/i.test(h));
-    return { after, urls: Array.from(new Set(urls)) };
-  }, ${JSON.stringify(prompt.slice(0, 48))});
-
-  if (snap.after.length > 120) {
+  const snap = await page.evaluate(extractResponse, ${JSON.stringify(promptTailAnchor)});
+  if (snap.after.length > 80) {
     if (snap.after === lastText) {
       stableTicks += 1;
       if (stableTicks >= 2) {
@@ -537,16 +589,8 @@ while (Date.now() - start < 26000) {
   }
 }
 
-const finalSnap = await page.evaluate((promptPrefix) => {
-  const body = document.body?.innerText || '';
-  const idx = body.lastIndexOf(promptPrefix);
-  const after = idx >= 0 ? body.slice(idx + promptPrefix.length).trim() : body.slice(0, 2000);
-  const urls = Array.from(document.querySelectorAll('a[href]'))
-    .map(a => a.getAttribute('href') || '')
-    .filter(h => /^https?:\\/\\//i.test(h) && !/grok\\.com\\/(?:$|\\?)|x\\.com\\/(?:home|explore|i\\/grok)/i.test(h));
-  return { answer: after, urls: Array.from(new Set(urls)) };
-}, ${JSON.stringify(prompt.slice(0, 48))});
-return finalSnap;
+const finalSnap = await page.evaluate(extractResponse, ${JSON.stringify(promptTailAnchor)});
+return { answer: finalSnap.after, urls: finalSnap.urls };
 `;
 
   try {
@@ -566,6 +610,9 @@ return finalSnap;
     });
 
     const out = unwrapArdiaJson<ArdiaGrokOutput>(stdout);
+    if (!out || typeof out !== "object") {
+      throw new Error("Unexpected response envelope from Ardia Grok script");
+    }
     if (out.blocked) {
       throw new Error(out.blocked);
     }

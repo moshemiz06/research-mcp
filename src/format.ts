@@ -259,61 +259,107 @@ export function formatRelatedOutput(res: RelatedOutput): string {
 }
 
 export function formatBriefOutput(brief: ResearchBriefOutput): string {
-  const lines: string[] = [];
-  lines.push(`# Research Brief: "${brief.query}"`);
-  lines.push(
+  const budget = brief.maxChars || 12_000;
+  const headerLines: string[] = [
+    `# Research Brief: "${brief.query}"`,
     `Domain: **${brief.resolvedDomain}** | Scanned **${brief.totalArtifacts}** artifacts across ${brief.sourcesQueried.join(", ")} | Deep-inspected top **${brief.deepDives.length}**`,
-  );
+  ];
 
   if (brief.warnings.length > 0) {
-    lines.push("\n**Source notes:**");
-    for (const w of brief.warnings) lines.push(`- ${w}`);
+    headerLines.push("\n**Source notes:**");
+    for (const w of brief.warnings.slice(0, 4)) headerLines.push(`- ${w}`);
   }
 
-  lines.push("\n## Deep Dives\n");
-  for (const [idx, dive] of brief.deepDives.entries()) {
-    const c = dive.cluster;
-    const m = formatMetrics(mergeMetrics(c));
-    lines.push(`### ${idx + 1}. ${c.primary.title}`);
-    lines.push(
-      `- **ID**: \`${c.primary.id}\` | **URL**: ${c.primary.url} | **Sources**: ${c.sources.join(" + ")}${m ? ` | ${m}` : ""}`,
-    );
-
-    const keyLinks = c.allLinks
-      .filter((l) => l.url !== c.primary.url && l.type !== "other")
-      .slice(0, 5);
-    if (keyLinks.length > 0) {
-      lines.push(
-        `- **Linked**: ${keyLinks.map((l) => `${l.label || l.type}: ${l.url}`).join(" | ")}`,
-      );
-    }
-
-    if (dive.inspection) {
-      for (const sec of dive.inspection.sections.slice(0, 3)) {
-        lines.push(`\n#### ${sec.heading}\n${sec.content}`);
-      }
-    } else {
-      lines.push(`- **Summary**: ${c.primary.summary}`);
-      if (dive.inspectError) lines.push(`- _(Deep inspect note: ${dive.inspectError})_`);
-    }
-    lines.push("");
-  }
-
+  // Reserve ~22% of budget for the "Other High-Signal Results" index when present
+  const additionalBlockLines: string[] = [];
   if (brief.additionalResults.length > 0) {
-    lines.push("## Other High-Signal Results\n");
+    additionalBlockLines.push("## Other High-Signal Results\n");
     for (const [i, c] of brief.additionalResults.entries()) {
       const m = formatMetrics(mergeMetrics(c));
       const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
       const meta = [c.primary.kind, c.sources.join("+"), date, m || null]
         .filter(Boolean)
         .join(" · ");
-      lines.push(
-        `${brief.deepDives.length + i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${c.primary.summary.slice(0, 220)}`,
+      additionalBlockLines.push(
+        `${brief.deepDives.length + i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${c.primary.summary.slice(0, 180)}`,
       );
     }
   }
+  const additionalReserve =
+    additionalBlockLines.length > 0
+      ? Math.min(additionalBlockLines.join("\n").length + 4, Math.floor(budget * 0.25))
+      : 0;
 
-  return lines.join("\n");
+  const headerText = headerLines.join("\n");
+  const deepDiveTotalBudget = Math.max(400, budget - headerText.length - additionalReserve - 40);
+  const perDiveBudget = Math.max(
+    250,
+    Math.floor(deepDiveTotalBudget / Math.max(brief.deepDives.length, 1)),
+  );
+
+  const deepDiveBlocks: string[] = ["\n## Deep Dives\n"];
+  for (const [idx, dive] of brief.deepDives.entries()) {
+    const c = dive.cluster;
+    const m = formatMetrics(mergeMetrics(c));
+    const diveLines: string[] = [
+      `### ${idx + 1}. ${c.primary.title}`,
+      `- **ID**: \`${c.primary.id}\` | **URL**: ${c.primary.url} | **Sources**: ${c.sources.join(" + ")}${m ? ` | ${m}` : ""}`,
+    ];
+
+    const keyLinks = c.allLinks
+      .filter((l) => l.url !== c.primary.url && l.type !== "other")
+      .slice(0, 4);
+    if (keyLinks.length > 0) {
+      diveLines.push(
+        `- **Linked**: ${keyLinks.map((l) => `${l.label || l.type}: ${l.url}`).join(" | ")}`,
+      );
+    }
+
+    let usedChars = diveLines.join("\n").length;
+    if (dive.inspection) {
+      for (const sec of dive.inspection.sections.slice(0, 3)) {
+        const remainingForDive = perDiveBudget - usedChars - sec.heading.length - 12;
+        if (remainingForDive < 80) break;
+        const snippet =
+          sec.content.length > remainingForDive
+            ? `${sec.content.slice(0, remainingForDive - 1).trimEnd()}…`
+            : sec.content;
+        const secText = `\n#### ${sec.heading}\n${snippet}`;
+        diveLines.push(secText);
+        usedChars += secText.length;
+      }
+    } else {
+      const remainingForDive = Math.max(100, perDiveBudget - usedChars - 20);
+      const sumText =
+        c.primary.summary.length > remainingForDive
+          ? `${c.primary.summary.slice(0, remainingForDive - 1).trimEnd()}…`
+          : c.primary.summary;
+      diveLines.push(`- **Summary**: ${sumText}`);
+      if (dive.inspectError) diveLines.push(`- _(Deep inspect note: ${dive.inspectError})_`);
+    }
+
+    deepDiveBlocks.push(`${diveLines.join("\n")}\n`);
+  }
+
+  let output = `${headerText}\n${deepDiveBlocks.join("\n")}`;
+
+  if (additionalBlockLines.length > 0) {
+    const remaining = budget - output.length - 2;
+    if (remaining > 120) {
+      const extraText = additionalBlockLines.join("\n");
+      const trimmedExtra =
+        extraText.length > remaining
+          ? `${extraText.slice(0, remaining - 1).trimEnd()}…`
+          : extraText;
+      output = `${output}\n${trimmedExtra}`;
+    }
+  }
+
+  if (output.length > budget) {
+    output = `${output.slice(0, Math.max(0, budget - 1)).trimEnd()}…`;
+  }
+
+  return output;
 }
 
 export function formatRadarOutput(radar: RadarOutput): string {
@@ -333,9 +379,17 @@ export function formatRadarOutput(radar: RadarOutput): string {
     lines.push(
       `\n## Watch: "${report.watch.query}" (\`${report.watch.id}\`, domain: ${report.watch.domain}, window: ${report.watch.recency})`,
     );
+    if (report.allSourcesFailed) {
+      lines.push("**Check failed — all sources returned errors (lastCheckedAt not advanced):**");
+      for (const w of report.warnings) lines.push(`- ${w}`);
+      continue;
+    }
     lines.push(
       `New: **${report.newClusters.length}** | Already seen: ${report.skippedSeenCount}`,
     );
+    if (report.warnings.length > 0) {
+      lines.push(`_Partial source warnings: ${report.warnings.join("; ")}_`);
+    }
     if (report.newClusters.length === 0) {
       lines.push("_Nothing new since last check._");
       continue;

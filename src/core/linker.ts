@@ -292,28 +292,51 @@ export function clusterAndRankArtifacts(
   }
 
   // Step 2b: fuzzy normalized-title & distinctive project-name clustering
-  const fingerprints = unique.map((a) => extractTitleFingerprints(a.title));
-  const fullTitleMap = new Map<string, number>();
+  // Guard against merging two artifacts with conflicting authoritative IDs (e.g. distinct arXiv IDs or DOIs)
+  const getAuthoritativeId = (art: ResearchArtifact, prefix: string): string | undefined =>
+    art.canonicalKeys.find((k) => k.startsWith(prefix));
+
+  const canFuzzyMerge = (idxA: number, idxB: number): boolean => {
+    const a = unique[idxA]!;
+    const b = unique[idxB]!;
+    for (const prefix of ["arxiv:", "doi:", "openreview:"]) {
+      const idA = getAuthoritativeId(a, prefix);
+      const idB = getAuthoritativeId(b, prefix);
+      if (idA && idB && idA !== idB) return false;
+    }
+    return true;
+  };
+
+  const fingerprints = unique.map((a) =>
+    extractTitleFingerprints(a.title, { isSocialPost: a.kind === "post" }),
+  );
+  const fullTitleMap = new Map<string, number[]>();
   const prefixMap = new Map<string, number[]>();
 
   for (let i = 0; i < unique.length; i++) {
     const fp = fingerprints[i]!;
     if (fp.fullTitleKey) {
       const existing = fullTitleMap.get(fp.fullTitleKey);
-      if (existing !== undefined) {
-        uf.union(existing, i);
+      if (existing) {
+        for (const otherIdx of existing) {
+          if (canFuzzyMerge(otherIdx, i)) {
+            uf.union(otherIdx, i);
+          }
+        }
+        existing.push(i);
       } else {
-        fullTitleMap.set(fp.fullTitleKey, i);
+        fullTitleMap.set(fp.fullTitleKey, [i]);
       }
     }
     if (fp.namedPrefixKey) {
       const list = prefixMap.get(fp.namedPrefixKey);
       if (list) {
         for (const otherIdx of list) {
-          // Require >= 2 overlapping significant title/context tokens to avoid false merges
+          if (!canFuzzyMerge(otherIdx, i)) continue;
+          // Require >= 2 overlapping significant tokens OUTSIDE the matching prefix
           const overlap = setOverlapCount(
-            fp.significantTokens,
-            fingerprints[otherIdx]!.significantTokens,
+            fp.remainderTokens,
+            fingerprints[otherIdx]!.remainderTokens,
           );
           if (overlap >= 2) {
             uf.union(otherIdx, i);
@@ -334,9 +357,10 @@ export function clusterAndRankArtifacts(
     if (!repoName || repoName.length < 5) continue;
     const matches = prefixMap.get(`name:${repoName}`);
     if (!matches) continue;
-    const repoTokens = tokenizeStemmed(`${art.title} ${art.summary}`);
+    const repoTokens = tokenizeStemmed(art.summary);
     for (const otherIdx of matches) {
-      if (setOverlapCount(repoTokens, fingerprints[otherIdx]!.significantTokens) >= 2) {
+      if (!canFuzzyMerge(otherIdx, i)) continue;
+      if (setOverlapCount(repoTokens, fingerprints[otherIdx]!.remainderTokens) >= 2) {
         uf.union(otherIdx, i);
       }
     }

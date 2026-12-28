@@ -87,15 +87,21 @@ export class OpenReviewAdapter implements SourceAdapter {
       const cutoff = recencyToCutoffDate(query.recency);
 
       const artifacts: ResearchArtifact[] = [];
-      const seenForums = new Set<string>();
-
+      // Deduplicate by forumId while preferring actual submission root notes (id === forum) over replies
+      const bestByForum = new Map<string, { note: OpenReviewNote; rank: number; isRoot: boolean }>();
       for (const [idx, note] of (data.notes ?? []).entries()) {
         const title = note.content?.title?.value?.trim();
         if (!title) continue;
-
         const forumId = note.forum || note.id;
-        if (seenForums.has(forumId)) continue;
-        seenForums.add(forumId);
+        const isRoot = note.id === forumId || Boolean(note.content?.abstract?.value);
+        const existing = bestByForum.get(forumId);
+        if (!existing || (!existing.isRoot && isRoot)) {
+          bestByForum.set(forumId, { note, rank: existing?.rank ?? idx, isRoot });
+        }
+      }
+
+      for (const [forumId, { note, rank: idx }] of bestByForum.entries()) {
+        const title = note.content!.title!.value!.trim();
 
         const ts = note.pdate || note.cdate || note.mdate;
         if (cutoff && ts && ts < cutoff.getTime()) continue;

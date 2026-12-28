@@ -12,7 +12,12 @@ import type {
 } from "../types.js";
 import { TtlCache } from "../utils/cache.js";
 import { fetchJson, formatError } from "../utils/http.js";
-import { normalizeArxivId, normalizeDoi, normalizeGithubRepo } from "../utils/identifiers.js";
+import {
+  normalizeArxivId,
+  normalizeDoi,
+  normalizeGithubRepo,
+  recencyToCutoffDate,
+} from "../utils/identifiers.js";
 import { fetchHnFrontPage } from "../sources/hackernews.js";
 import { fetchHfDailyPapers } from "../sources/huggingface.js";
 import {
@@ -45,6 +50,7 @@ export interface ResearchBriefOutput {
   resolvedDomain: Exclude<DomainCategory, "auto">;
   sourcesQueried: SourceId[];
   totalArtifacts: number;
+  maxChars: number;
   deepDives: Array<{
     cluster: ClusteredResult;
     inspection?: InspectionResult;
@@ -136,16 +142,39 @@ export class ResearchEngine {
         filters: params.filters,
       };
 
-      const settled = await Promise.all(selected.map((adapter) => adapter.search(searchQuery)));
+      const settled = await Promise.allSettled(selected.map((adapter) => adapter.search(searchQuery)));
 
+      const cutoff = recencyToCutoffDate(recency);
       const allArtifacts: ResearchArtifact[] = [];
       const sourceStats: ResearchSearchOutput["sourceStats"] = [];
 
-      for (const res of settled) {
-        allArtifacts.push(...res.artifacts);
+      for (let i = 0; i < selected.length; i++) {
+        const adapter = selected[i]!;
+        const outcome = settled[i]!;
+        if (outcome.status === "rejected") {
+          sourceStats.push({
+            source: adapter.id,
+            count: 0,
+            durationMs: 0,
+            warning: `${adapter.name} crashed unexpectedly: ${formatError(outcome.reason)}`,
+          });
+          continue;
+        }
+        const res = outcome.value;
+        // Enforce consistent recency cutoff across all adapters (e.g., npm, crates, S2, X)
+        const recencyFiltered = cutoff
+          ? res.artifacts.filter((a) => {
+              const rawDate = a.updatedAt || a.publishedAt;
+              if (!rawDate) return true;
+              const ts = Date.parse(rawDate);
+              return Number.isNaN(ts) || ts >= cutoff.getTime();
+            })
+          : res.artifacts;
+
+        allArtifacts.push(...recencyFiltered);
         sourceStats.push({
           source: res.source,
-          count: res.artifacts.length,
+          count: recencyFiltered.length,
           durationMs: res.durationMs,
           backend: res.backend,
           warning: res.warning,
@@ -297,8 +326,9 @@ export class ResearchEngine {
   }): Promise<ResearchBriefOutput> {
     const limit = Math.min(Math.max(params.limit ?? 10, 3), 25);
     const inspectTop = Math.min(Math.max(params.inspectTop ?? 3, 1), 5);
-    const totalBudget = Math.min(Math.max(params.maxChars ?? 12_000, 3000), 30_000);
-    const perInspectBudget = Math.max(1800, Math.floor((totalBudget * 0.72) / inspectTop));
+    const totalBudget = Math.min(Math.max(params.maxChars ?? 12_000, 1500), 30_000);
+    // Reserve ~35% for headers, metadata, links, and remaining results; split remainder proportionally
+    const perInspectBudget = Math.max(400, Math.floor((totalBudget * 0.62) / inspectTop));
 
     const searchOut = await this.search({
       query: params.query,
@@ -323,6 +353,7 @@ export class ResearchEngine {
         // Choose the most inspectable target in the cluster (prefer paper/repo/hf/hn/lesswrong)
         const target =
           cluster.primary.id.startsWith("github:") ||
+          cluster.primary.id.startsWith("ghissue:") ||
           cluster.primary.id.startsWith("arxiv:") ||
           cluster.primary.id.startsWith("hf:") ||
           cluster.primary.id.startsWith("hn:") ||
@@ -350,6 +381,7 @@ export class ResearchEngine {
       resolvedDomain: searchOut.resolvedDomain,
       sourcesQueried: searchOut.sourcesQueried,
       totalArtifacts: searchOut.totalArtifacts,
+      maxChars: totalBudget,
       deepDives,
       additionalResults,
       warnings,

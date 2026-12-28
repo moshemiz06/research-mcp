@@ -42,6 +42,29 @@ const VALUE_FLAGS = new Set([
   "--inspect-top",
 ]);
 
+const VALID_DOMAINS = new Set<DomainCategory>(["auto", "ai", "science", "math", "software", "general"]);
+const VALID_RECENCY = new Set<RecencyWindow>(["day", "week", "month", "year", "any"]);
+const VALID_SORT = new Set<SortMode>(["relevance", "recent", "popular"]);
+const VALID_SOURCES = new Set<SourceId>([
+  "github",
+  "github_issues",
+  "huggingface",
+  "arxiv",
+  "openreview",
+  "openalex",
+  "europepmc",
+  "semanticscholar",
+  "lesswrong",
+  "datasets",
+  "stackexchange",
+  "blogs",
+  "hackernews",
+  "bluesky",
+  "packages",
+  "x",
+  "exa",
+]);
+
 function parseArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
   const values = new Map<string, string>();
@@ -57,11 +80,16 @@ function parseArgs(argv: string[]): ParsedArgs {
     if (arg.startsWith("--") && eqIdx !== -1) {
       const k = arg.slice(0, eqIdx);
       const v = arg.slice(eqIdx + 1);
+      if (!v) throw new Error(`Flag "${k}" requires a non-empty value.`);
       values.set(k, v);
       continue;
     }
-    if (VALUE_FLAGS.has(arg) && argv[i + 1] !== undefined) {
-      values.set(arg, argv[i + 1]!);
+    if (VALUE_FLAGS.has(arg)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new Error(`Flag "${arg}" requires a value.`);
+      }
+      values.set(arg, next);
       i += 1;
       continue;
     }
@@ -72,6 +100,54 @@ function parseArgs(argv: string[]): ParsedArgs {
     positionals.push(arg);
   }
   return { positionals, values, flags };
+}
+
+function parseDomain(raw?: string): DomainCategory {
+  if (!raw) return "auto";
+  if (!VALID_DOMAINS.has(raw as DomainCategory)) {
+    throw new Error(`Invalid --domain "${raw}". Valid values: ${[...VALID_DOMAINS].join(", ")}.`);
+  }
+  return raw as DomainCategory;
+}
+
+function parseRecency(raw?: string, fallback: RecencyWindow = "any"): RecencyWindow {
+  if (!raw) return fallback;
+  if (!VALID_RECENCY.has(raw as RecencyWindow)) {
+    throw new Error(`Invalid --recency "${raw}". Valid values: ${[...VALID_RECENCY].join(", ")}.`);
+  }
+  return raw as RecencyWindow;
+}
+
+function parseSort(raw?: string): SortMode {
+  if (!raw) return "relevance";
+  if (!VALID_SORT.has(raw as SortMode)) {
+    throw new Error(`Invalid --sort "${raw}". Valid values: ${[...VALID_SORT].join(", ")}.`);
+  }
+  return raw as SortMode;
+}
+
+function parseSources(raw?: string): SourceId[] | undefined {
+  if (!raw) return undefined;
+  const ids = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length === 0) throw new Error("--sources requires at least one source ID.");
+  for (const id of ids) {
+    if (!VALID_SOURCES.has(id as SourceId)) {
+      throw new Error(`Unknown source "${id}". Valid sources: ${[...VALID_SOURCES].join(", ")}.`);
+    }
+  }
+  return ids as SourceId[];
+}
+
+function parsePositiveInt(raw: string | undefined, flagName: string, fallback: number): number {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`${flagName} must be a positive integer (got "${raw}").`);
+  }
+  return n;
 }
 
 function getVal(parsed: ParsedArgs, ...keys: string[]): string | undefined {
@@ -148,20 +224,19 @@ export async function runCli(argv: string[]): Promise<void> {
       console.error('Usage: research brief "<query>" [--domain ...] [--inspect-top 3] [--max-chars 12000] [--with-x] [--json]');
       process.exit(1);
     }
-    const rawSources = getVal(parsed, "--sources", "-s");
     const rawHandles = getVal(parsed, "--x-handles");
     const result = await engine.brief({
       query,
-      domain: (getVal(parsed, "--domain", "-d") as DomainCategory) ?? "auto",
-      sources: rawSources
-        ? (rawSources.split(",").map((s) => s.trim()).filter(Boolean) as SourceId[])
-        : undefined,
+      domain: parseDomain(getVal(parsed, "--domain", "-d")),
+      sources: parseSources(getVal(parsed, "--sources", "-s")),
       includeX: parsed.flags.has("--with-x"),
-      recency: (getVal(parsed, "--recency", "-r") as RecencyWindow) ?? "any",
-      sort: (getVal(parsed, "--sort") as SortMode) ?? "relevance",
-      limit: Number(getVal(parsed, "--limit", "-n") ?? 10),
-      inspectTop: Number(getVal(parsed, "--inspect-top") ?? 3),
-      maxChars: getVal(parsed, "--max-chars") ? Number(getVal(parsed, "--max-chars")) : undefined,
+      recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
+      sort: parseSort(getVal(parsed, "--sort")),
+      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 10),
+      inspectTop: parsePositiveInt(getVal(parsed, "--inspect-top"), "--inspect-top", 3),
+      maxChars: getVal(parsed, "--max-chars")
+        ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 12_000)
+        : undefined,
       filters: {
         language: getVal(parsed, "--lang", "--language"),
         arxivCategory: getVal(parsed, "--cat", "--arxiv-category"),
@@ -180,18 +255,15 @@ export async function runCli(argv: string[]): Promise<void> {
       console.error('Usage: research search "<query>" [--domain auto|ai|science|math|software|general] [--with-x] [--json]');
       process.exit(1);
     }
-    const rawSources = getVal(parsed, "--sources", "-s");
     const rawHandles = getVal(parsed, "--x-handles");
     const result = await engine.search({
       query,
-      domain: (getVal(parsed, "--domain", "-d") as DomainCategory) ?? "auto",
-      sources: rawSources
-        ? (rawSources.split(",").map((s) => s.trim()).filter(Boolean) as SourceId[])
-        : undefined,
+      domain: parseDomain(getVal(parsed, "--domain", "-d")),
+      sources: parseSources(getVal(parsed, "--sources", "-s")),
       includeX: parsed.flags.has("--with-x"),
-      recency: (getVal(parsed, "--recency", "-r") as RecencyWindow) ?? "any",
-      sort: (getVal(parsed, "--sort") as SortMode) ?? "relevance",
-      limit: Number(getVal(parsed, "--limit", "-n") ?? 12),
+      recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
+      sort: parseSort(getVal(parsed, "--sort")),
+      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
       filters: {
         language: getVal(parsed, "--lang", "--language"),
         arxivCategory: getVal(parsed, "--cat", "--arxiv-category"),
@@ -208,8 +280,8 @@ export async function runCli(argv: string[]): Promise<void> {
     const topic = parsed.positionals.join(" ").trim() || undefined;
     const result = await engine.trending({
       topic,
-      domain: (getVal(parsed, "--domain", "-d") as DomainCategory) ?? "auto",
-      limit: Number(getVal(parsed, "--limit", "-n") ?? 12),
+      domain: parseDomain(getVal(parsed, "--domain", "-d")),
+      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
     });
     console.log(asJson ? JSON.stringify(result, null, 2) : formatTrendingOutput(result));
     return;
@@ -255,8 +327,8 @@ export async function runCli(argv: string[]): Promise<void> {
         process.exit(1);
       }
       const watch = await addWatch(query, {
-        domain: (getVal(parsed, "--domain", "-d") as DomainCategory) ?? "auto",
-        recency: (getVal(parsed, "--recency", "-r") as RecencyWindow) ?? "month",
+        domain: parseDomain(getVal(parsed, "--domain", "-d")),
+        recency: parseRecency(getVal(parsed, "--recency", "-r"), "month"),
         includeX: parsed.flags.has("--with-x"),
       });
       console.log(
