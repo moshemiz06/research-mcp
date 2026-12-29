@@ -227,7 +227,7 @@ Commands:
   research watch <add|list|rm> [...]     Manage saved topic watches for incremental radar sweeps
   research radar [topic] [--peek]        Show ONLY new unseen items since your last check
   research cache clear                   Clear the shared on-disk response cache
-  research stats [--days 7|30|all]       Show local usage stats, follow-up rates & source reliability
+  research stats [--days 7|30|all] [--clear] Show local usage stats, follow-up rates & source reliability
   research save <url-or-id> [note...]    Save & enrich a bookmark/idea (--tag, --project, --no-enrich)
   research saved [query] [options]       Search or list saved bookmarks (alias: bookmarks)
   research unsave <id-or-url>            Remove a saved bookmark
@@ -247,7 +247,7 @@ Common options:
   -p, --path <repo/subpath>              (inspect) Specific file or directory inside a GitHub repo
   -g, --grep <pattern>                   (inspect) Keep only sections/code blocks matching regex/keywords
   --full                                 (inspect) Fetch arXiv HTML or PDF full-text excerpt
-  --max-chars <N>                        Max chars budget (inspect default: 8000; brief default: 12000)
+  --max-chars <N>                        Max chars budget (inspect default: 8000; brief default: 14000)
   --no-cache                             Bypass the on-disk response cache for fresh live results
   --peek                                 (radar) Preview unseen items without marking them as seen
   --note "<text>"                        (save) Human note explaining why this item was saved

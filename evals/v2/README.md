@@ -1,6 +1,6 @@
 # Eval v2 — Evidence-Grounded Evaluation Harness
 
-Eval v2 separates **retrieval quality**, **factual grounding**, and **practical usefulness** across three lean layers designed for fast solo-builder iteration.
+Eval v2 separates **retrieval quality**, **factual grounding**, and **practical usefulness** across four lean layers designed for fast solo-builder iteration. See [report-v22.md](report-v22.md) (Fast/Slow/Routing) and [report-wave1.md](report-wave1.md) (v2.0/v2.1) for recorded results.
 
 ## Layers
 
@@ -10,7 +10,7 @@ Eval v2 separates **retrieval quality**, **factual grounding**, and **practical 
    - Run anytime (<1s): `pnpm test` or `npx vitest run tests/retrieval-eval.test.ts`.
 
 2. **Canonical Artifact & Claim Verifier** ([verify.ts](verify.ts) + [verify-eval.test.ts](../../tests/verify-eval.test.ts))
-   - Resolves cited URLs via official APIs (GitHub, arXiv v1 first-publication date, Hugging Face, npm, crates.io, Zenodo, web) with distinct statuses (`valid`, `wrong_identity`, `missing`, `blocked`, `timeout`, `unresolved`) and a local evidence cache (`evals/v2/.cache/evidence-cache.json`).
+   - Resolves cited URLs via official APIs (GitHub, batched arXiv with `arxiv.org/abs/<id>` HTML fallback for v1 first-publication date, Hugging Face with `gated` status, npm, crates.io with `max_stable_version`, YouTube oEmbed, Zenodo, web) with distinct statuses (`valid`, `wrong_identity`, `missing`, `blocked`, `timeout`, `unresolved`) and a local evidence cache (`evals/v2/.cache/evidence-cache.json`).
    - Extracts atomic claim spans from natural markdown (preserving units, dates, licenses, and citation mappings), separates **correctness** from **agent-demonstrated grounding**, and applies a narrowed **≤49/100 score cap** only on confirmed material fabrications, 404 citations, or misattribution (never on omitted citations or blocked/timed-out endpoints).
 
 3. **10-Task Live Agent Suite & Reporting (v2.0)** ([tasks.json](tasks.json) + [run-eval.ts](run-eval.ts))
