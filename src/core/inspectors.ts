@@ -13,6 +13,7 @@ import {
   dedupeLinks,
   extractLinksAndKeysFromText,
   normalizeArxivId,
+  normalizeDoi,
   normalizeGithubRepo,
 } from "../utils/identifiers.js";
 import { parseArxivFeed } from "../sources/arxiv.js";
@@ -1367,23 +1368,324 @@ async function inspectNpmPackage(
   };
 }
 
+function buildGrepRegex(pattern: string): RegExp {
+  const trimmed = pattern.trim();
+  try {
+    return new RegExp(trimmed, "i");
+  } catch {
+    return new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  }
+}
+
+/**
+ * Extracts only matching markdown sections / paragraphs / code blocks from a long
+ * document before truncation so key snippets deep in a 40KB README, model card,
+ * or paper are never cut off by maxChars.
+ */
+export function extractMatchingBlocks(text: string, grep: string, maxChars: number): string {
+  const re = buildGrepRegex(grep);
+  // Split into logical blocks while keeping fenced code blocks intact
+  const lines = text.split(/\r?\n/);
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+
+  const flush = () => {
+    const joined = current.join("\n").trim();
+    if (joined) blocks.push(joined);
+    current = [];
+  };
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      current.push(line);
+      continue;
+    }
+    if (!inFence && (line.trim() === "" || /^#{1,6}\s+/.test(line))) {
+      flush();
+      if (line.trim() !== "") current.push(line);
+    } else {
+      current.push(line);
+    }
+  }
+  flush();
+
+  const picked = new Set<number>();
+  for (let i = 0; i < blocks.length; i++) {
+    if (re.test(blocks[i]!)) {
+      // Include preceding heading if immediately above
+      if (i > 0 && /^#{1,6}\s+/.test(blocks[i - 1]!)) {
+        picked.add(i - 1);
+      }
+      picked.add(i);
+      // Include immediately following code block or short continuation
+      if (i + 1 < blocks.length && (/^```/.test(blocks[i + 1]!) || blocks[i + 1]!.length < 400)) {
+        picked.add(i + 1);
+      }
+    }
+  }
+
+  if (picked.size === 0) {
+    return `_No sections matched \`--grep "${grep}"\`. Showing leading excerpt:_\n\n${truncateText(text, Math.min(maxChars, 1500))}`;
+  }
+
+  const ordered = [...picked].sort((a, b) => a - b);
+  const outParts: string[] = [];
+  let lastIdx = -2;
+  for (const idx of ordered) {
+    if (lastIdx >= 0 && idx > lastIdx + 1) {
+      outParts.push("…");
+    }
+    let block = blocks[idx]!;
+    // If a matched block is a large Markdown table, keep header + separator + matching rows only
+    if (block.length > 600 && block.includes("\n|")) {
+      const tLines = block.split("\n");
+      const isTable = tLines.filter((l) => l.trim().startsWith("|")).length >= 4;
+      if (isTable) {
+        const header = tLines.slice(0, 2);
+        const matchedRows = tLines.slice(2).filter((l) => re.test(l));
+        if (matchedRows.length > 0 && matchedRows.length < tLines.length - 2) {
+          block = [...header, ...matchedRows.slice(0, 8)].join("\n");
+        }
+      }
+    }
+    outParts.push(block);
+    lastIdx = idx;
+  }
+  return truncateText(outParts.join("\n\n"), maxChars);
+}
+
+function formatBytes(bytes?: number): string {
+  if (bytes === undefined || !Number.isFinite(bytes)) return "";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+async function inspectZenodoRecord(recordId: string, maxChars: number): Promise<InspectionResult> {
+  const rec = await fetchJson<{
+    id?: number;
+    doi?: string;
+    created?: string;
+    modified?: string;
+    links?: { self_html?: string; html?: string };
+    metadata?: {
+      title?: string;
+      description?: string;
+      publication_date?: string;
+      access_right?: string;
+      license?: { id?: string; title?: string };
+      resource_type?: { type?: string; title?: string };
+      creators?: Array<{ name?: string }>;
+      keywords?: string[];
+      related_identifiers?: Array<{ identifier?: string; relation?: string }>;
+    };
+    files?: Array<{
+      key?: string;
+      size?: number;
+      type?: string;
+      links?: { self?: string };
+    }>;
+    stats?: { downloads?: number; views?: number };
+  }>(`https://zenodo.org/api/records/${encodeURIComponent(recordId)}`, { timeoutMs: 8_000 });
+
+  const meta = rec.metadata;
+  if (!meta?.title) throw new Error(`Could not load Zenodo record ${recordId}`);
+
+  const url = rec.links?.self_html || rec.links?.html || `https://zenodo.org/records/${recordId}`;
+  const canonicalKeys = new Set<string>([`zenodo:${recordId}`]);
+  const links: ArtifactLink[] = [{ type: "other", url, label: "Zenodo Record" }];
+
+  const doi = rec.doi ? normalizeDoi(rec.doi) : undefined;
+  if (doi) {
+    canonicalKeys.add(`doi:${doi}`);
+    links.push({ type: "doi", url: `https://doi.org/${doi}`, canonicalKey: `doi:${doi}` });
+  }
+
+  for (const rel of meta.related_identifiers ?? []) {
+    if (rel.identifier && /^https?:\/\//i.test(rel.identifier)) {
+      const ext = extractLinksAndKeysFromText(rel.identifier);
+      links.push(...ext.links);
+      for (const k of ext.canonicalKeys) canonicalKeys.add(k);
+    }
+  }
+
+  const desc = meta.description ? stripHtml(meta.description) : "";
+  if (desc) {
+    const ext = extractLinksAndKeysFromText(desc);
+    links.push(...ext.links);
+    for (const k of ext.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (Array.isArray(rec.files) && rec.files.length > 0) {
+    const fileLines = rec.files.slice(0, 25).map((f) => {
+      const sz = formatBytes(f.size);
+      const dl = f.links?.self ? ` — ${f.links.self}` : "";
+      return `- \`${f.key ?? "file"}\`${sz ? ` (${sz})` : ""}${dl}`;
+    });
+    sections.push({
+      heading: `Files (${rec.files.length})`,
+      content: fileLines.join("\n"),
+    });
+  }
+  if (desc) {
+    sections.push({ heading: "Description", content: truncateText(desc, maxChars) });
+  }
+
+  const resType = meta.resource_type?.type?.toLowerCase();
+  const kind: InspectionResult["kind"] =
+    resType === "software"
+      ? "repo"
+      : resType === "publication" || resType === "preprint"
+        ? "paper"
+        : "dataset";
+
+  return {
+    target: `zenodo:${recordId}`,
+    kind,
+    source: "datasets",
+    title: meta.title,
+    url,
+    summary: truncateText(desc || meta.resource_type?.title || "Zenodo record", 400),
+    authors: (meta.creators ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)).slice(0, 8),
+    publishedAt: meta.publication_date || rec.created,
+    updatedAt: rec.modified,
+    metrics: { downloads: rec.stats?.downloads },
+    tags: [
+      "zenodo",
+      ...(meta.resource_type?.type ? [meta.resource_type.type] : []),
+      ...(meta.keywords ?? []).slice(0, 6),
+    ],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: {
+      doi,
+      license: meta.license?.id || meta.license?.title || undefined,
+      accessRight: meta.access_right,
+    },
+  };
+}
+
+async function inspectKaggleDataset(slug: string): Promise<InspectionResult> {
+  const [owner, datasetName] = slug.split("/");
+  if (!owner || !datasetName) throw new Error(`Invalid Kaggle dataset slug "${slug}"`);
+  const list = await fetchJson<
+    Array<{
+      ref?: string;
+      title?: string;
+      titleNullable?: string;
+      subtitle?: string;
+      subtitleNullable?: string;
+      url?: string;
+      urlNullable?: string;
+      creatorName?: string;
+      creatorNameNullable?: string;
+      licenseName?: string;
+      licenseNameNullable?: string;
+      downloadCount?: number;
+      voteCount?: number;
+      totalBytes?: number;
+      lastUpdated?: string;
+      tags?: Array<{ name?: string; nameNullable?: string }>;
+    }>
+  >(
+    `https://www.kaggle.com/api/v1/datasets/list?search=${encodeURIComponent(datasetName)}&user=${encodeURIComponent(owner)}&page=1`,
+    { timeoutMs: 8_000 },
+  );
+
+  const match =
+    list.find((d) => d.ref?.toLowerCase() === slug.toLowerCase()) ?? list[0];
+  if (!match) throw new Error(`Could not find Kaggle dataset ${slug}`);
+
+  const url = match.url || match.urlNullable || `https://www.kaggle.com/datasets/${slug}`;
+  const title = match.title || match.titleNullable || slug;
+  const subtitle = match.subtitle || match.subtitleNullable || "";
+  const creator = match.creatorName || match.creatorNameNullable || owner;
+  const license = match.licenseName || match.licenseNameNullable;
+  const sizeStr = formatBytes(match.totalBytes);
+
+  const metaLines = [
+    subtitle ? `Subtitle: ${subtitle}` : null,
+    sizeStr ? `Dataset size: ${sizeStr}` : null,
+    license ? `License: ${license}` : null,
+    `Kaggle CLI: \`kaggle datasets download -d ${match.ref || slug}\``,
+  ].filter(Boolean);
+
+  return {
+    target: `kaggle:${slug}`,
+    kind: "dataset",
+    source: "datasets",
+    title: `Kaggle: ${title}`,
+    url,
+    summary: subtitle || undefined,
+    authors: [creator],
+    updatedAt: match.lastUpdated,
+    metrics: {
+      downloads: match.downloadCount,
+      upvotes: match.voteCount,
+    },
+    tags: [
+      "kaggle",
+      ...(match.tags ?? [])
+        .map((t) => t.name || t.nameNullable)
+        .filter((n): n is string => Boolean(n))
+        .slice(0, 8),
+    ],
+    links: [{ type: "other", url, label: "Kaggle Dataset" }],
+    canonicalKeys: [`kaggle:${slug.toLowerCase()}`],
+    sections: [{ heading: "Dataset Metadata (Kaggle API)", content: metaLines.join("\n") }],
+    meta: {
+      license,
+      installCommand: `kaggle datasets download -d ${match.ref || slug}`,
+    },
+  };
+}
+
 const KNOWN_SCHEMELESS_HOSTS =
   /^(?:www\.)?(?:huggingface\.co|github\.com|arxiv\.org|crates\.io|npmjs\.com|pypi\.org|openreview\.net|lesswrong\.com|alignmentforum\.org|zenodo\.org|kaggle\.com|news\.ycombinator\.com)\//i;
 
 export async function inspectArtifact(
   target: string,
-  options: { maxChars?: number; includeFullText?: boolean; path?: string; clean?: boolean } = {},
+  options: {
+    maxChars?: number;
+    includeFullText?: boolean;
+    path?: string;
+    clean?: boolean;
+    grep?: string;
+  } = {},
 ): Promise<InspectionResult> {
   const rawTrimmed = target.trim();
   const trimmed = KNOWN_SCHEMELESS_HOSTS.test(rawTrimmed) ? `https://${rawTrimmed}` : rawTrimmed;
-  const maxChars = Math.min(Math.max(options.maxChars ?? 8000, 1000), 25_000);
+  const grep = options.grep?.trim() || undefined;
+  const requestedMaxChars = Math.min(Math.max(options.maxChars ?? 8000, 1000), 25_000);
+  // When --grep is active, fetch a much larger buffer before filtering so deep sections are searched
+  const maxChars = grep ? Math.max(requestedMaxChars, 60_000) : requestedMaxChars;
   const includeFullText = options.includeFullText ?? false;
   const clean = options.clean ?? true;
+
+  const finalize = (res: InspectionResult): InspectionResult => {
+    if (!grep) return res;
+    const filteredSections = res.sections.map((sec) => {
+      // Always keep compact metadata / structure / file-listing sections intact
+      if (sec.content.length <= 800 || /^(?:Top-level|Model Config|Crate Metadata|Dataset Metadata|Files)/i.test(sec.heading)) {
+        return sec;
+      }
+      return {
+        heading: `${sec.heading} (grep: "${grep}")`,
+        content: extractMatchingBlocks(sec.content, grep, requestedMaxChars),
+      };
+    });
+    return { ...res, sections: filteredSections };
+  };
 
   // 1. Hacker News
   const hnMatch = trimmed.match(/^(?:hn:|https?:\/\/news\.ycombinator\.com\/item\?id=)(\d+)/i);
   if (hnMatch?.[1]) {
-    return inspectHackerNewsItem(hnMatch[1], maxChars);
+    return finalize(await inspectHackerNewsItem(hnMatch[1], maxChars));
   }
 
   // 1b. OpenReview forum (includes peer reviews & rebuttals!)
@@ -1391,7 +1693,7 @@ export async function inspectArtifact(
     /^(?:openreview:|https?:\/\/(?:www\.)?openreview\.net\/forum\?id=)([A-Za-z0-9_-]+)/i,
   );
   if (orMatch?.[1]) {
-    return inspectOpenReviewForum(orMatch[1], maxChars);
+    return finalize(await inspectOpenReviewForum(orMatch[1], maxChars));
   }
 
   // 1c. LessWrong / Alignment Forum post
@@ -1399,7 +1701,7 @@ export async function inspectArtifact(
     /^(?:lesswrong:|https?:\/\/(?:www\.)?(?:lesswrong\.com|alignmentforum\.org)\/posts\/)([A-Za-z0-9]+)/i,
   );
   if (lwMatch?.[1]) {
-    return inspectLessWrongPost(lwMatch[1], maxChars);
+    return finalize(await inspectLessWrongPost(lwMatch[1], maxChars));
   }
 
   // 1d. PyPI package
@@ -1407,7 +1709,7 @@ export async function inspectArtifact(
     /^(?:pypi:|https?:\/\/(?:www\.)?pypi\.org\/project\/)([A-Za-z0-9_.-]+)/i,
   );
   if (pypiMatch?.[1]) {
-    return inspectPypiPackage(pypiMatch[1], maxChars);
+    return finalize(await inspectPypiPackage(pypiMatch[1], maxChars));
   }
 
   // 1e. Rust crate (crates.io)
@@ -1415,7 +1717,7 @@ export async function inspectArtifact(
     /^(?:crates:|crate:|https?:\/\/(?:www\.)?crates\.io\/crates\/)([A-Za-z0-9_-]+)/i,
   );
   if (crateMatch?.[1]) {
-    return inspectCrate(crateMatch[1], maxChars);
+    return finalize(await inspectCrate(crateMatch[1], maxChars));
   }
 
   // 1f. npm package
@@ -1423,14 +1725,30 @@ export async function inspectArtifact(
     /^(?:npm:|https?:\/\/(?:www\.)?npmjs\.com\/package\/)(@[^/\s?#]+\/[^/\s?#]+|[^/\s?#]+)/i,
   );
   if (npmMatch?.[1]) {
-    return inspectNpmPackage(decodeURIComponent(npmMatch[1]), maxChars, clean);
+    return finalize(await inspectNpmPackage(decodeURIComponent(npmMatch[1]), maxChars, clean));
+  }
+
+  // 1g. Zenodo record
+  const zenodoMatch = trimmed.match(
+    /^(?:zenodo:|https?:\/\/(?:www\.)?zenodo\.org\/records?\/)(\d+)/i,
+  );
+  if (zenodoMatch?.[1]) {
+    return finalize(await inspectZenodoRecord(zenodoMatch[1], maxChars));
+  }
+
+  // 1h. Kaggle dataset
+  const kaggleMatch = trimmed.match(
+    /^(?:kaggle:|https?:\/\/(?:www\.)?kaggle\.com\/datasets\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
+  );
+  if (kaggleMatch?.[1]) {
+    return finalize(await inspectKaggleDataset(kaggleMatch[1]));
   }
 
   // 2a. GitHub Issue / Pull Request
   const ghIssuePrefix = trimmed.match(/^ghissue:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/i);
   if (ghIssuePrefix?.[1] && ghIssuePrefix[2]) {
     const slug = normalizeGithubRepo(ghIssuePrefix[1]);
-    if (slug) return inspectGithubIssue(slug, ghIssuePrefix[2], maxChars);
+    if (slug) return finalize(await inspectGithubIssue(slug, ghIssuePrefix[2], maxChars));
   }
   if (/^https?:\/\/(?:www\.)?github\.com\//i.test(trimmed)) {
     try {
@@ -1438,7 +1756,7 @@ export async function inspectArtifact(
       const segs = u.pathname.split("/").filter(Boolean);
       const slug = segs[0] && segs[1] ? normalizeGithubRepo(`${segs[0]}/${segs[1]}`) : undefined;
       if (slug && (segs[2] === "issues" || segs[2] === "pull") && segs[3] && /^\d+$/.test(segs[3])) {
-        return inspectGithubIssue(slug, segs[3], maxChars);
+        return finalize(await inspectGithubIssue(slug, segs[3], maxChars));
       }
       if (slug) {
         let inlinePath = options.path;
@@ -1450,7 +1768,7 @@ export async function inspectArtifact(
             .map((s) => decodeURIComponent(s))
             .join("/");
         }
-        return inspectGithubRepo(slug, maxChars, { path: inlinePath, ref: inlineRef, clean });
+        return finalize(await inspectGithubRepo(slug, maxChars, { path: inlinePath, ref: inlineRef, clean }));
       }
     } catch {
       // fall through
@@ -1463,7 +1781,7 @@ export async function inspectArtifact(
     if (slug) {
       const prefixPathMatch = trimmed.match(/^github:[^/]+\/[^/]+\/(.+)$/i);
       const inlinePath = options.path || prefixPathMatch?.[1];
-      return inspectGithubRepo(slug, maxChars, { path: inlinePath, clean });
+      return finalize(await inspectGithubRepo(slug, maxChars, { path: inlinePath, clean }));
     }
   }
 
@@ -1472,7 +1790,7 @@ export async function inspectArtifact(
     /^(?:hf:paper:|https?:\/\/(?:www\.)?huggingface\.co\/papers\/)(\d{4}\.\d{4,5})/i,
   );
   if (hfPaperMatch?.[1]) {
-    return inspectArxivPaper(hfPaperMatch[1].toLowerCase(), maxChars, includeFullText);
+    return finalize(await inspectArxivPaper(hfPaperMatch[1].toLowerCase(), maxChars, includeFullText));
   }
 
   // 4. arXiv paper
@@ -1481,7 +1799,7 @@ export async function inspectArtifact(
     /^\d{4}\.\d{4,5}(?:v\d+)?$/.test(trimmed)
   ) {
     const arxivId = normalizeArxivId(trimmed);
-    if (arxivId) return inspectArxivPaper(arxivId, maxChars, includeFullText);
+    if (arxivId) return finalize(await inspectArxivPaper(arxivId, maxChars, includeFullText));
   }
 
   // 5. Hugging Face collection / model / dataset / space
@@ -1489,15 +1807,17 @@ export async function inspectArtifact(
     /^(?:hf:collection:|https?:\/\/(?:www\.)?huggingface\.co\/collections\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
   );
   if (hfColMatch?.[1]) {
-    return inspectHuggingFaceCollection(hfColMatch[1]);
+    return finalize(await inspectHuggingFaceCollection(hfColMatch[1]));
   }
   const hfPrefixed = trimmed.match(/^hf:(model|dataset|space):([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/i);
   if (hfPrefixed?.[1] && hfPrefixed[2]) {
-    return inspectHuggingFaceEntity(
-      hfPrefixed[1].toLowerCase() as "model" | "dataset" | "space",
-      hfPrefixed[2],
-      maxChars,
-      clean,
+    return finalize(
+      await inspectHuggingFaceEntity(
+        hfPrefixed[1].toLowerCase() as "model" | "dataset" | "space",
+        hfPrefixed[2],
+        maxChars,
+        clean,
+      ),
     );
   }
   const hfEntityUrl = trimmed.match(
@@ -1505,13 +1825,13 @@ export async function inspectArtifact(
   );
   if (hfEntityUrl?.[1] && hfEntityUrl[2]) {
     const kind = hfEntityUrl[1].toLowerCase() === "datasets" ? "dataset" : "space";
-    return inspectHuggingFaceEntity(kind, hfEntityUrl[2], maxChars, clean);
+    return finalize(await inspectHuggingFaceEntity(kind, hfEntityUrl[2], maxChars, clean));
   }
   const hfModelUrl = trimmed.match(
     /^https?:\/\/(?:www\.)?huggingface\.co\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
   );
   if (hfModelUrl?.[1]) {
-    return inspectHuggingFaceEntity("model", hfModelUrl[1], maxChars, clean);
+    return finalize(await inspectHuggingFaceEntity("model", hfModelUrl[1], maxChars, clean));
   }
 
   // 6. Direct PDF URL
@@ -1519,7 +1839,7 @@ export async function inspectArtifact(
     const pdfText = await extractPdfTextFromUrl(trimmed, maxChars);
     const extracted = extractLinksAndKeysFromText(pdfText.slice(0, 20_000));
     const classified = classifyUrl(trimmed);
-    return {
+    return finalize({
       target: trimmed,
       kind: "paper",
       source: "web",
@@ -1529,18 +1849,18 @@ export async function inspectArtifact(
       links: dedupeLinks([classified.link, ...extracted.links]),
       canonicalKeys: [...new Set([...classified.canonicalKeys, ...extracted.canonicalKeys])],
       sections: [{ heading: "PDF Text Excerpt", content: pdfText }],
-    };
+    });
   }
 
   // 7. Generic URL
   if (/^https?:\/\//i.test(trimmed)) {
-    return inspectGenericWebpage(trimmed, maxChars);
+    return finalize(await inspectGenericWebpage(trimmed, maxChars));
   }
 
-  // 7. Bare owner/repo shorthand
+  // 8. Bare owner/repo shorthand
   if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) {
     const slug = normalizeGithubRepo(trimmed);
-    if (slug) return inspectGithubRepo(slug, maxChars, { path: options.path, clean });
+    if (slug) return finalize(await inspectGithubRepo(slug, maxChars, { path: options.path, clean }));
   }
 
   throw new Error(

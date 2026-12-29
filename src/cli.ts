@@ -51,6 +51,8 @@ const VALUE_FLAGS = new Set([
   "--max-chars",
   "--path",
   "-p",
+  "--grep",
+  "-g",
   "--inspect-top",
   "--note",
   "--tag",
@@ -203,12 +205,12 @@ Commands:
                                          OpenAlex, Europe PMC, Blogs (RSS), LessWrong, Kaggle/Zenodo,
                                          StackExchange, HN, Bluesky, npm/crates (+ optional X)
   research trending [topic] [options]    Fresh HF Daily Papers, fast-moving GitHub repos, HN & Bluesky
-  research inspect <id-or-url> [options] Deep-read a repo README or --path file/dir, paper (+ PDF/HTML),
-                                         HF model (+ config.json)/dataset/collection, crates/npm/PyPI pkg,
-                                         LessWrong post, or HN thread
+  research inspect <id-or-url> [...]     Deep-read 1-5 targets in parallel: repo README/--path, paper (+ PDF),
+                                         HF model (+ config.json)/dataset, crates/npm/PyPI, Zenodo/Kaggle, HN
   research related <id-or-url> [options] Citation/reference graph, linked code, discussions & similar repos
   research watch <add|list|rm> [...]     Manage saved topic watches for incremental radar sweeps
   research radar [topic] [--peek]        Show ONLY new unseen items since your last check
+  research cache clear                   Clear the shared on-disk response cache
   research save <url-or-id> [note...]    Save & enrich a bookmark/idea (--tag, --project, --no-enrich)
   research saved [query] [options]       Search or list saved bookmarks (alias: bookmarks)
   research unsave <id-or-url>            Remove a saved bookmark
@@ -226,8 +228,10 @@ Common options:
   -n, --limit <1-30>
   --inspect-top <1-5>                    (brief) Number of top clusters to deep-inspect (default: 3)
   -p, --path <repo/subpath>              (inspect) Specific file or directory inside a GitHub repo
+  -g, --grep <pattern>                   (inspect) Keep only sections/code blocks matching regex/keywords
   --full                                 (inspect) Fetch arXiv HTML or PDF full-text excerpt
   --max-chars <N>                        Max chars budget (inspect default: 8000; brief default: 12000)
+  --no-cache                             Bypass the on-disk response cache for fresh live results
   --peek                                 (radar) Preview unseen items without marking them as seen
   --note "<text>"                        (save) Human note explaining why this item was saved
   --tag, --tags <a,b>                    (save/saved) Add or filter by tag(s)
@@ -266,6 +270,17 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
+  if (cmd === "cache") {
+    const sub = parsed.positionals[0] || "clear";
+    if (sub === "clear") {
+      await engine.clearCache();
+      console.log(asJson ? JSON.stringify({ cleared: true }) : "Cleared research-mcp response cache.");
+      return;
+    }
+    console.error("Usage: research cache clear");
+    process.exit(1);
+  }
+
   if (cmd === "brief") {
     const query = parsed.positionals.join(" ").trim();
     if (!query) {
@@ -279,6 +294,7 @@ export async function runCli(argv: string[]): Promise<void> {
       sources: parseSources(getVal(parsed, "--sources", "-s")),
       includeX: parsed.flags.has("--with-x"),
       includeSaved: !parsed.flags.has("--no-saved"),
+      noCache: parsed.flags.has("--no-cache"),
       recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
       sort: parseSort(getVal(parsed, "--sort")),
       limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 10),
@@ -311,6 +327,7 @@ export async function runCli(argv: string[]): Promise<void> {
       sources: parseSources(getVal(parsed, "--sources", "-s")),
       includeX: parsed.flags.has("--with-x"),
       includeSaved: !parsed.flags.has("--no-saved"),
+      noCache: parsed.flags.has("--no-cache"),
       recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
       sort: parseSort(getVal(parsed, "--sort")),
       limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
@@ -338,17 +355,38 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "inspect") {
-    const target = parsed.positionals[0];
-    if (!target) {
-      console.error("Usage: research inspect <id-or-url> [--path dir/file] [--full] [--max-chars N] [--json]");
+    const targets = parsed.positionals.filter(Boolean);
+    if (targets.length === 0) {
+      console.error("Usage: research inspect <id-or-url> [id2 ...] [--path dir/file] [--grep pattern] [--full] [--max-chars N] [--no-cache] [--json]");
       process.exit(1);
     }
-    const result = await engine.inspect(target, {
+    const inspectOpts = {
       includeFullText: parsed.flags.has("--full"),
       path: getVal(parsed, "--path", "-p"),
-      maxChars: getVal(parsed, "--max-chars") ? Number(getVal(parsed, "--max-chars")) : undefined,
-    });
-    console.log(asJson ? JSON.stringify(result, null, 2) : formatInspectionOutput(result));
+      grep: getVal(parsed, "--grep", "-g"),
+      noCache: parsed.flags.has("--no-cache"),
+      maxChars: getVal(parsed, "--max-chars")
+        ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 8000)
+        : undefined,
+    };
+    if (targets.length === 1) {
+      const result = await engine.inspect(targets[0]!, inspectOpts);
+      console.log(asJson ? JSON.stringify(result, null, 2) : formatInspectionOutput(result));
+      return;
+    }
+    const batch = await engine.inspectBatch(targets, inspectOpts);
+    if (asJson) {
+      console.log(JSON.stringify(batch, null, 2));
+      return;
+    }
+    const rendered = batch
+      .map((entry) =>
+        entry.inspection
+          ? formatInspectionOutput(entry.inspection)
+          : `# ${entry.target}\n- **Error**: ${entry.error ?? "Failed to inspect target"}`,
+      )
+      .join("\n\n---\n\n");
+    console.log(rendered);
     return;
   }
 

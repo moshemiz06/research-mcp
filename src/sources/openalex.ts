@@ -6,7 +6,8 @@ import type {
   SourceAdapter,
   SourceSearchResult,
 } from "../types.js";
-import { fetchJson, formatError, truncateText } from "../utils/http.js";
+import { sharedHostBackoff } from "../utils/cache.js";
+import { HttpError, fetchJson, formatError, stripHtml, truncateText } from "../utils/http.js";
 import {
   classifyUrl,
   dedupeLinks,
@@ -161,6 +162,116 @@ export function normalizeOpenAlexWork(work: OpenAlexWork, rank: number): Researc
   };
 }
 
+interface CrossrefItem {
+  DOI?: string;
+  title?: string[];
+  abstract?: string;
+  URL?: string;
+  "container-title"?: string[];
+  "is-referenced-by-count"?: number;
+  author?: Array<{ given?: string; family?: string; name?: string }>;
+  published?: { "date-parts"?: number[][] };
+  issued?: { "date-parts"?: number[][] };
+  subject?: string[];
+}
+
+interface CrossrefResponse {
+  message?: {
+    items?: CrossrefItem[];
+  };
+}
+
+function formatCrossrefDate(parts?: number[][]): string | undefined {
+  const row = parts?.[0];
+  if (!row || !row[0]) return undefined;
+  const y = String(row[0]).padStart(4, "0");
+  const m = String(row[1] ?? 1).padStart(2, "0");
+  const d = String(row[2] ?? 1).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export async function searchCrossrefFallback(query: SearchQuery): Promise<ResearchArtifact[]> {
+  const params = new URLSearchParams();
+  params.set("query", query.query.trim());
+  params.set("rows", String(Math.min(Math.max(query.limit, 1), 15)));
+  params.set(
+    "select",
+    "DOI,title,abstract,URL,container-title,is-referenced-by-count,author,published,issued,subject",
+  );
+  const cutoff = recencyToCutoffDate(query.recency);
+  if (cutoff) {
+    params.set("filter", `from-pub-date:${toIsoDate(cutoff)}`);
+  }
+  if (query.sort === "popular") {
+    params.set("sort", "is-referenced-by-count");
+    params.set("order", "desc");
+  } else if (query.sort === "recent") {
+    params.set("sort", "published");
+    params.set("order", "desc");
+  }
+  const data = await fetchJson<CrossrefResponse>(
+    `https://api.crossref.org/works?${params.toString()}`,
+    { timeoutMs: 5_000 },
+  );
+
+  const artifacts: ResearchArtifact[] = [];
+  for (const [idx, item] of (data.message?.items ?? []).entries()) {
+    const title = item.title?.[0]?.trim();
+    if (!title) continue;
+    const doi = item.DOI ? normalizeDoi(item.DOI) : undefined;
+    const url = doi ? `https://doi.org/${doi}` : (item.URL || "");
+    if (!url) continue;
+
+    const canonicalKeys = new Set<string>();
+    const links: ArtifactLink[] = [];
+    if (doi) {
+      canonicalKeys.add(`doi:${doi}`);
+      links.push({ type: "doi", url: `https://doi.org/${doi}`, canonicalKey: `doi:${doi}` });
+      const arxivFromDoi = normalizeArxivId(doi);
+      if (arxivFromDoi) {
+        canonicalKeys.add(`arxiv:${arxivFromDoi}`);
+        links.push({
+          type: "arxiv",
+          url: `https://arxiv.org/abs/${arxivFromDoi}`,
+          canonicalKey: `arxiv:${arxivFromDoi}`,
+        });
+      }
+    }
+    const abstract = item.abstract ? stripHtml(item.abstract) : "";
+    const venue = item["container-title"]?.[0];
+    const publishedAt =
+      formatCrossrefDate(item.published?.["date-parts"]) ??
+      formatCrossrefDate(item.issued?.["date-parts"]);
+    const authors = (item.author ?? [])
+      .map((a) => a.name || [a.given, a.family].filter(Boolean).join(" ").trim())
+      .filter(Boolean)
+      .slice(0, 6);
+
+    artifacts.push({
+      id: doi ? `doi:${doi}` : `crossref:${idx}`,
+      kind: "paper",
+      source: "openalex",
+      title,
+      url,
+      summary: truncateText(
+        abstract || [venue, publishedAt?.slice(0, 4) ? `(${publishedAt.slice(0, 4)})` : null].filter(Boolean).join(" "),
+        550,
+      ),
+      authors,
+      publishedAt,
+      metrics: {
+        citations: item["is-referenced-by-count"],
+      },
+      tags: [...(venue ? [venue] : []), ...(item.subject ?? [])].slice(0, 5),
+      links: dedupeLinks(links),
+      canonicalKeys: [...canonicalKeys],
+      sourceRank: idx,
+      meta: { doi, venue, fallback: "crossref" },
+    });
+  }
+  return artifacts;
+}
+
 export class OpenAlexAdapter implements SourceAdapter {
   readonly id = "openalex" as const;
   readonly name = "OpenAlex";
@@ -176,7 +287,7 @@ export class OpenAlexAdapter implements SourceAdapter {
       name: this.name,
       available: true,
       configured: true,
-      backend: hasKey ? "keyed (OPENALEX_API_KEY)" : "public API (free daily budget)",
+      backend: hasKey ? "keyed (OPENALEX_API_KEY)" : "public API + Crossref fallback",
       setupHint: hasKey
         ? undefined
         : "Optional: set OPENALEX_API_KEY for a dedicated free $1/day rate budget (https://openalex.org/settings/api).",
@@ -186,6 +297,27 @@ export class OpenAlexAdapter implements SourceAdapter {
 
   async search(query: SearchQuery): Promise<SourceSearchResult> {
     const started = Date.now();
+    const backoff = await sharedHostBackoff.getActive("openalex");
+    if (backoff) {
+      try {
+        const fallbackArtifacts = await searchCrossrefFallback(query);
+        return {
+          source: this.id,
+          artifacts: fallbackArtifacts,
+          durationMs: Date.now() - started,
+          backend: "crossref-fallback",
+          warning: `OpenAlex cooling down (${backoff.reason}); served via Crossref fallback`,
+        };
+      } catch (fbErr) {
+        return {
+          source: this.id,
+          artifacts: [],
+          durationMs: Date.now() - started,
+          warning: `OpenAlex cooling down (${backoff.reason}); Crossref fallback failed: ${formatError(fbErr)}`,
+        };
+      }
+    }
+
     try {
       const params = openAlexParams();
       params.set("search", query.query.trim());
@@ -202,7 +334,7 @@ export class OpenAlexAdapter implements SourceAdapter {
       }
 
       const url = `https://api.openalex.org/works?${params.toString()}`;
-      const data = await fetchJson<OpenAlexResponse>(url, { timeoutMs: 12_000 });
+      const data = await fetchJson<OpenAlexResponse>(url, { timeoutMs: 5_000 });
       const artifacts = (data.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx));
 
       return {
@@ -211,12 +343,27 @@ export class OpenAlexAdapter implements SourceAdapter {
         durationMs: Date.now() - started,
       };
     } catch (err) {
-      return {
-        source: this.id,
-        artifacts: [],
-        durationMs: Date.now() - started,
-        warning: `OpenAlex search failed: ${formatError(err)}`,
-      };
+      const reason = formatError(err);
+      if (err instanceof HttpError && err.status === 429) {
+        await sharedHostBackoff.trip("openalex", 90_000, "HTTP 429");
+      }
+      try {
+        const fallbackArtifacts = await searchCrossrefFallback(query);
+        return {
+          source: this.id,
+          artifacts: fallbackArtifacts,
+          durationMs: Date.now() - started,
+          backend: "crossref-fallback",
+          warning: `OpenAlex failed (${reason}); served via Crossref fallback`,
+        };
+      } catch {
+        return {
+          source: this.id,
+          artifacts: [],
+          durationMs: Date.now() - started,
+          warning: `OpenAlex search failed: ${reason}`,
+        };
+      }
     }
   }
 }

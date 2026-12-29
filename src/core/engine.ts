@@ -18,6 +18,7 @@ import {
   normalizeGithubRepo,
   recencyToCutoffDate,
 } from "../utils/identifiers.js";
+import { extractComparisonEntities } from "../utils/query.js";
 import { fetchHnFrontPage } from "../sources/hackernews.js";
 import { fetchHfDailyPapers } from "../sources/huggingface.js";
 import {
@@ -149,12 +150,19 @@ export class ResearchEngine {
     return this.registry.getAllStatuses();
   }
 
+  async clearCache(): Promise<void> {
+    this.searchCache.clear();
+    this.inspectCache.clear();
+    await Promise.all([this.diskSearchCache.clear(), this.diskInspectCache.clear()]);
+  }
+
   async search(params: {
     query: string;
     domain?: DomainCategory;
     sources?: SourceId[];
     includeX?: boolean;
     includeSaved?: boolean;
+    noCache?: boolean;
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
@@ -165,6 +173,7 @@ export class ResearchEngine {
     const sort = params.sort ?? "relevance";
     const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
     const includeSaved = params.includeSaved ?? true;
+    const noCache = Boolean(params.noCache);
 
     const cacheKey = JSON.stringify({
       q: params.query.trim().toLowerCase(),
@@ -177,9 +186,11 @@ export class ResearchEngine {
       filters: params.filters ?? null,
     });
 
-    const baseResult = await this.searchCache.getOrSet(cacheKey, async () => {
-      const diskHit = await this.diskSearchCache.get(cacheKey);
-      if (diskHit) return diskHit;
+    const loadSearch = async (): Promise<ResearchSearchOutput> => {
+      if (!noCache) {
+        const diskHit = await this.diskSearchCache.get(cacheKey);
+        if (diskHit) return diskHit;
+      }
 
       const { resolvedDomain, selected, skippedUnconfigured } =
         await this.registry.selectAdapters({
@@ -267,7 +278,11 @@ export class ResearchEngine {
         await this.diskSearchCache.set(cacheKey, out);
       }
       return out;
-    });
+    };
+
+    const baseResult = noCache
+      ? await loadSearch()
+      : await this.searchCache.getOrSet(cacheKey, loadSearch);
 
     if (!includeSaved) {
       return baseResult;
@@ -383,16 +398,57 @@ export class ResearchEngine {
 
   async inspect(
     target: string,
-    options: { maxChars?: number; includeFullText?: boolean; path?: string; clean?: boolean } = {},
+    options: {
+      maxChars?: number;
+      includeFullText?: boolean;
+      path?: string;
+      clean?: boolean;
+      grep?: string;
+      noCache?: boolean;
+    } = {},
   ): Promise<InspectionResult> {
-    const cacheKey = `${target.trim()}::${options.path ?? ""}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}::${options.clean ?? true}`;
-    return this.inspectCache.getOrSet(cacheKey, async () => {
-      const diskHit = await this.diskInspectCache.get(cacheKey);
-      if (diskHit) return diskHit;
+    const cacheKey = `${target.trim()}::${options.path ?? ""}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}::${options.clean ?? true}::${options.grep ?? ""}`;
+    const load = async (): Promise<InspectionResult> => {
+      if (!options.noCache) {
+        const diskHit = await this.diskInspectCache.get(cacheKey);
+        if (diskHit) return diskHit;
+      }
       const result = await inspectArtifact(target, options);
       await this.diskInspectCache.set(cacheKey, result);
       return result;
-    });
+    };
+    if (options.noCache) {
+      const fresh = await load();
+      this.inspectCache.set(cacheKey, fresh);
+      return fresh;
+    }
+    return this.inspectCache.getOrSet(cacheKey, load);
+  }
+
+  async inspectBatch(
+    targets: string[],
+    options: {
+      maxChars?: number;
+      includeFullText?: boolean;
+      path?: string;
+      clean?: boolean;
+      grep?: string;
+      noCache?: boolean;
+    } = {},
+  ): Promise<Array<{ target: string; inspection?: InspectionResult; error?: string }>> {
+    const cleaned = targets.map((t) => t.trim()).filter(Boolean).slice(0, 5);
+    const totalBudget = options.maxChars ?? Math.min(18_000, cleaned.length * 4500);
+    const perTargetChars = Math.max(1200, Math.floor(totalBudget / Math.max(cleaned.length, 1)));
+    return Promise.all(
+      cleaned.map(async (target) => {
+        try {
+          const inspection = await this.inspect(target, { ...options, maxChars: perTargetChars });
+          return { target, inspection };
+        } catch (err) {
+          return { target, error: formatError(err) };
+        }
+      }),
+    );
   }
 
   /**
@@ -406,6 +462,7 @@ export class ResearchEngine {
     sources?: SourceId[];
     includeX?: boolean;
     includeSaved?: boolean;
+    noCache?: boolean;
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
@@ -425,6 +482,7 @@ export class ResearchEngine {
       sources: params.sources,
       includeX: params.includeX,
       includeSaved: params.includeSaved,
+      noCache: params.noCache,
       recency: params.recency,
       sort: params.sort,
       limit,
@@ -436,13 +494,38 @@ export class ResearchEngine {
       .map((s) => `${s.source}: ${s.warning}`);
 
     // Auto-inspection selection:
-    // 1. Don't spend a deep-dive inspection slot on a bare social `post` (whose full text
-    //    is already in `summary`) when a relevant primary artifact (repo/paper/model/dataset/
-    //    package/discussion) is available right below it.
-    // 2. Keep kind diversity: if all deep dives share one kind (e.g. 3 papers, 0 repos),
-    //    promote the top relevant complementary primary artifact into the last slot.
-    const inspectCandidates = [...searchOut.clusters.slice(0, inspectTop)];
-    const additionalResults = [...searchOut.clusters.slice(inspectTop)];
+    // 1. If the query explicitly compares >=2 named entities (e.g. "libSQL DuckDB sqlite-vec"),
+    //    pick up to one top primary artifact per distinct entity first so we don't spend
+    //    2 deep-dive slots on the same project while skipping another.
+    // 2. Don't spend a deep-dive slot on a bare social `post` when a relevant primary artifact
+    //    is available below it.
+    // 3. Keep kind diversity (mix papers + repos/models/datasets when all slots share 1 kind).
+    const entities = extractComparisonEntities(params.query);
+    let inspectCandidates: ClusteredResult[] = [];
+    let additionalResults: ClusteredResult[] = [];
+
+    if (entities.length >= 2 && searchOut.clusters.length > 0) {
+      const remaining = [...searchOut.clusters];
+      for (const ent of entities) {
+        if (inspectCandidates.length >= inspectTop) break;
+        const needle = ent.raw.toLowerCase();
+        const idx = remaining.findIndex((c) => {
+          if (c.primary.kind === "post" && c.primary.source !== "x") return false;
+          const hay = `${c.primary.id} ${c.primary.title} ${c.primary.url}`.toLowerCase();
+          return hay.includes(needle);
+        });
+        if (idx !== -1) {
+          inspectCandidates.push(remaining.splice(idx, 1)[0]!);
+        }
+      }
+      while (inspectCandidates.length < inspectTop && remaining.length > 0) {
+        inspectCandidates.push(remaining.shift()!);
+      }
+      additionalResults = remaining;
+    } else {
+      inspectCandidates = [...searchOut.clusters.slice(0, inspectTop)];
+      additionalResults = [...searchOut.clusters.slice(inspectTop)];
+    }
     for (let i = 0; i < inspectCandidates.length; i++) {
       const cand = inspectCandidates[i]!;
       if (cand.primary.kind !== "post" || cand.primary.source === "x") continue;
@@ -493,13 +576,16 @@ export class ResearchEngine {
           cluster.primary.id.startsWith("openreview:") ||
           cluster.primary.id.startsWith("crates:") ||
           cluster.primary.id.startsWith("npm:") ||
-          cluster.primary.id.startsWith("pypi:")
+          cluster.primary.id.startsWith("pypi:") ||
+          cluster.primary.id.startsWith("zenodo:") ||
+          cluster.primary.id.startsWith("kaggle:")
             ? cluster.primary.id
             : cluster.primary.url;
         try {
           const inspection = await this.inspect(target, {
             maxChars: perInspectBudget,
             clean: true,
+            noCache: params.noCache,
           });
           return { cluster, inspection };
         } catch (err) {

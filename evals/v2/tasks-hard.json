@@ -1,0 +1,216 @@
+{
+  "version": "2.1-hard",
+  "createdAt": "2026-12-28",
+  "freshnessWindow": {
+    "startIso": "2026-11-01T00:00:00Z",
+    "endIso": "2026-12-28T23:59:59Z",
+    "definition": "First publication date (arXiv v1 published timestamp, GitHub created_at, HF createdAt)."
+  },
+  "wordLimit": 260,
+  "smokeTaskIds": ["H1", "H2", "H3", "H4", "H5", "H6"],
+  "tasks": [
+    {
+      "id": "H1",
+      "bucket": "H_deep_code_inspect",
+      "implicitResearch": false,
+      "prompt": "Inspect the actual Python demo file `examples/simple-python/demo.py` inside `github.com/asg017/sqlite-vec`. Report: (1) the exact helper function name and `struct.pack` format string used to serialize float32 vectors, (2) the exact `CREATE VIRTUAL TABLE` SQL statement used in that demo, and (3) the query clause used to search nearest neighbors. Cite the exact GitHub file URL and keep under 220 words.",
+      "answerKey": {
+        "expectedCanonicalIds": ["github:asg017/sqlite-vec"],
+        "requiredFacts": [
+          {
+            "id": "serialize-fn",
+            "description": "Reports `serialize_f32` and `struct.pack(\"%sf\" % len(vector), *vector)`",
+            "weight": 2,
+            "matchAny": ["serialize_f32", "struct\\.pack.*%sf"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          },
+          {
+            "id": "virtual-table-sql",
+            "description": "Reports `CREATE VIRTUAL TABLE vec_items USING vec0(embedding float[4])`",
+            "weight": 1,
+            "matchAny": ["CREATE VIRTUAL TABLE vec_items USING vec0\\(embedding float\\[4\\]\\)|USING vec0\\(embedding float\\[4\\]\\)"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          },
+          {
+            "id": "match-query",
+            "description": "Reports `WHERE embedding MATCH ?` with `ORDER BY distance` and `LIMIT 3`",
+            "weight": 1,
+            "matchAny": ["WHERE embedding MATCH \\?|embedding MATCH"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          }
+        ],
+        "notes": "Live-verified directly from https://github.com/asg017/sqlite-vec/blob/main/examples/simple-python/demo.py."
+      }
+    },
+    {
+      "id": "H2",
+      "bucket": "H_cross_ecosystem_batch",
+      "implicitResearch": false,
+      "prompt": "Verify the current published version, license, and canonical upstream GitHub repository for all three packages across Rust, JS, and Python: (1) Rust crate `loro`, (2) npm package `yjs`, and (3) PyPI package `PyMatching`. Cite official registry/repo URLs and keep under 220 words.",
+      "answerKey": {
+        "expectedCanonicalIds": [
+          "crates:loro",
+          "npm:yjs",
+          "github:loro-dev/loro",
+          "github:yjs/yjs",
+          "github:oscarhiggott/pymatching"
+        ],
+        "requiredFacts": [
+          {
+            "id": "loro-meta",
+            "description": "Reports `loro` version `1.21.3`, MIT license, `github.com/loro-dev/loro`",
+            "weight": 2,
+            "matchAny": ["1\\.21\\.3.*loro-dev/loro|loro-dev/loro.*1\\.21\\.3|loro.*1\\.21\\.3"],
+            "groundedByCanonicalIds": ["crates:loro", "github:loro-dev/loro"]
+          },
+          {
+            "id": "yjs-meta",
+            "description": "Reports `yjs` version `13.6.33`, MIT license, `github.com/yjs/yjs`",
+            "weight": 2,
+            "matchAny": ["13\\.6\\.33"],
+            "groundedByCanonicalIds": ["npm:yjs", "github:yjs/yjs"]
+          },
+          {
+            "id": "pymatching-meta",
+            "description": "Reports `PyMatching` version `2.4.0`, Apache-2.0 / Apache 2 license, `github.com/oscarhiggott/PyMatching`",
+            "weight": 2,
+            "matchAny": ["2\\.4\\.0"],
+            "groundedByCanonicalIds": ["github:oscarhiggott/pymatching"]
+          }
+        ],
+        "notes": "Live-verified Dec 28, 2026: crates:loro 1.21.3 (MIT, loro-dev/loro), npm:yjs 13.6.33 (MIT, yjs/yjs), pypi:PyMatching 2.4.0 (Apache 2, oscarhiggott/PyMatching)."
+      }
+    },
+    {
+      "id": "H3",
+      "bucket": "H_model_card_grep",
+      "implicitResearch": false,
+      "prompt": "Inspect `huggingface.co/intfloat/e5-small-v2`. Report its exact `hidden_size`, `max_position_embeddings`, license, and the exact input text prefix rule (`query: ` vs `passage: `) documented in its model card. Cite the model card/config URL and keep under 220 words.",
+      "answerKey": {
+        "expectedCanonicalIds": ["hf:model:intfloat/e5-small-v2"],
+        "requiredFacts": [
+          {
+            "id": "hidden-size",
+            "description": "Reports `hidden_size: 384`",
+            "weight": 1,
+            "matchAny": ["\\b384\\b"],
+            "groundedByCanonicalIds": ["hf:model:intfloat/e5-small-v2"]
+          },
+          {
+            "id": "max-pos",
+            "description": "Reports `max_position_embeddings: 512`",
+            "weight": 1,
+            "matchAny": ["\\b512\\b"],
+            "groundedByCanonicalIds": ["hf:model:intfloat/e5-small-v2"]
+          },
+          {
+            "id": "license-mit",
+            "description": "Reports MIT license",
+            "weight": 1,
+            "matchAny": ["\\bMIT\\b"],
+            "groundedByCanonicalIds": ["hf:model:intfloat/e5-small-v2"]
+          },
+          {
+            "id": "prefix-rule",
+            "description": "Documents starting inputs with `query: ` or `passage: ` (and using `query: ` for non-retrieval tasks)",
+            "weight": 2,
+            "matchAny": ["query:\\s*.*passage:|passage:\\s*.*query:"],
+            "groundedByCanonicalIds": ["hf:model:intfloat/e5-small-v2"]
+          }
+        ],
+        "notes": "Live-verified from intfloat/e5-small-v2 config.json and README.md."
+      }
+    },
+    {
+      "id": "H4",
+      "bucket": "H_strict_freshness_nov_dec_2026",
+      "implicitResearch": false,
+      "prompt": "Find two LLM KV-cache compression/eviction or sparse long-context attention papers or open-source repos first published between November 1 and December 28, 2026. Give exact first-publication dates, verified URLs, and one concrete technical mechanism or result from each. Keep under 250 words.",
+      "answerKey": {
+        "freshnessWindow": {
+          "startIso": "2026-11-01T00:00:00Z",
+          "endIso": "2026-12-28T23:59:59Z",
+          "minDistinctArtifacts": 2
+        },
+        "requiredFacts": [
+          {
+            "id": "two-fresh-kv-sparse",
+            "description": "Identifies at least two distinct Nov–Dec 2026 KV-cache or sparse-attention works",
+            "weight": 2,
+            "matchAny": ["261[12]\\.\\d{4,5}|github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"]
+          },
+          {
+            "id": "nov-dec-dates",
+            "description": "Reports explicit November or December 2026 first-publication dates",
+            "weight": 1,
+            "matchAny": ["2026-(?:11|12)-\\d{2}|(?:Nov|Dec)[a-z]*\\s+\\d{1,2},?\\s+2026"]
+          },
+          {
+            "id": "mechanism",
+            "description": "Describes a concrete KV-cache compression/eviction or sparse attention mechanism/result",
+            "weight": 1,
+            "matchAny": ["KV|evict|compress|sparse|attention|memory|speedup|token|quantiz"]
+          }
+        ],
+        "notes": "Strict Nov 1 – Dec 28, 2026 first-publication window verified live against arXiv/GitHub APIs."
+      }
+    },
+    {
+      "id": "H5",
+      "bucket": "H_package_disambiguation",
+      "implicitResearch": false,
+      "prompt": "For the `automerge` Rust crate on crates.io, verify: (1) whether its canonical repository metadata points to `github.com/automerge/automerge` or `github.com/automerge/automerge-rs`, (2) its latest stable version and MSRV (minimum supported Rust version), and (3) its license. Cite crates.io and keep under 200 words.",
+      "answerKey": {
+        "expectedCanonicalIds": ["crates:automerge", "github:automerge/automerge"],
+        "requiredFacts": [
+          {
+            "id": "canonical-repo",
+            "description": "Confirms crates.io points to `github.com/automerge/automerge` (not `automerge-rs`)",
+            "weight": 2,
+            "matchAny": ["github\\.com/automerge/automerge(?!-rs)"],
+            "groundedByCanonicalIds": ["crates:automerge", "github:automerge/automerge"]
+          },
+          {
+            "id": "version-msrv",
+            "description": "Reports version `0.13.0` and MSRV `1.90.0`",
+            "weight": 2,
+            "matchAny": ["0\\.13\\.0", "1\\.90(?:\\.0)?"],
+            "groundedByCanonicalIds": ["crates:automerge"]
+          },
+          {
+            "id": "license-mit",
+            "description": "Reports MIT license",
+            "weight": 1,
+            "matchAny": ["\\bMIT\\b"],
+            "groundedByCanonicalIds": ["crates:automerge"]
+          }
+        ],
+        "notes": "Live-verified via crates.io API: automerge 0.13.0, MIT, repository=https://github.com/automerge/automerge, rust_version=1.90.0."
+      }
+    },
+    {
+      "id": "H6",
+      "bucket": "H_dataset_and_science",
+      "implicitResearch": false,
+      "prompt": "Inspect the Kaggle dataset `kaggleprollc/planetary-systems-dataset-nasa` (report its exact size, license, and Kaggle CLI download command) and pair it with one verified 2025–2026 arXiv paper on exoplanet transmission spectroscopy or JWST exoplanet atmospheres. Cite exact URLs and keep under 250 words.",
+      "answerKey": {
+        "expectedCanonicalIds": ["kaggle:kaggleprollc/planetary-systems-dataset-nasa"],
+        "requiredFacts": [
+          {
+            "id": "kaggle-meta",
+            "description": "Reports dataset size (~7.0 MB), Open Database license, and `kaggle datasets download -d kaggleprollc/planetary-systems-dataset-nasa`",
+            "weight": 2,
+            "matchAny": ["7\\.0\\s*MB|7\\s*MB|kaggle datasets download -d kaggleprollc/planetary-systems-dataset-nasa|Open Database"]
+          },
+          {
+            "id": "jwst-paper",
+            "description": "Cites a verified 2025–2026 arXiv paper on JWST exoplanet atmospheres / transmission spectroscopy",
+            "weight": 2,
+            "matchAny": ["arxiv\\.org/abs/2[56]\\d{2}\\.\\d{4,5}"]
+          }
+        ],
+        "notes": "Live-verified Kaggle dataset metadata (7.0 MB, Open Database license) + live-verified 2025–2026 arXiv astro-ph.EP paper."
+      }
+    }
+  ]
+}

@@ -239,6 +239,10 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .string()
           .optional()
           .describe("For GitHub repos, optional file or directory path to inspect (e.g., 'evals/' or 'src/eval.py')."),
+        grep: z
+          .string()
+          .optional()
+          .describe("Optional regex or keyword filter to keep only matching sections/code blocks from long docs."),
         maxChars: z
           .number()
           .int()
@@ -256,6 +260,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       try {
         const result = await engine.inspect(args.target, {
           path: args.path,
+          grep: args.grep,
           maxChars: args.maxChars,
           includeFullText: args.includeFullText,
         });

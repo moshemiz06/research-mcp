@@ -6,6 +6,7 @@ import type {
   SourceAdapter,
   SourceSearchResult,
 } from "../types.js";
+import { sharedHostBackoff } from "../utils/cache.js";
 import { fetchJson, formatError, stripHtml, truncateText } from "../utils/http.js";
 import {
   dedupeLinks,
@@ -89,15 +90,18 @@ export class DatasetsAdapter implements SourceAdapter {
       query.sort === "popular" ? "votes" : query.sort === "recent" ? "updated" : "hottest";
     const zenodoSort = query.sort === "recent" ? "mostrecent" : "bestmatch";
 
+    const zenodoBackoff = await sharedHostBackoff.getActive("zenodo");
     const [kaggleRes, zenodoRes] = await Promise.allSettled([
       fetchJson<KaggleDatasetItem[]>(
         `https://www.kaggle.com/api/v1/datasets/list?search=${q}&sortBy=${kaggleSort}&page=1`,
         { timeoutMs: 6_000 },
       ),
-      fetchJson<ZenodoSearchResponse>(
-        `https://zenodo.org/api/records?q=${q}&sort=${zenodoSort}&size=${perSource}`,
-        { timeoutMs: 4_500 },
-      ),
+      zenodoBackoff
+        ? Promise.reject(new Error(`cooling down (${zenodoBackoff.reason})`))
+        : fetchJson<ZenodoSearchResponse>(
+            `https://zenodo.org/api/records?q=${q}&sort=${zenodoSort}&size=${perSource}`,
+            { timeoutMs: 4_500 },
+          ),
     ]);
 
     const artifacts: ResearchArtifact[] = [];
@@ -216,7 +220,11 @@ export class DatasetsAdapter implements SourceAdapter {
         });
       }
     } else {
-      warnings.push(`Zenodo: ${formatError(zenodoRes.reason)}`);
+      const reason = formatError(zenodoRes.reason);
+      if (!zenodoBackoff && /timed out/i.test(reason)) {
+        await sharedHostBackoff.trip("zenodo", 60_000, "timeout");
+      }
+      warnings.push(`Zenodo: ${reason}`);
     }
 
     const filtered = cutoff

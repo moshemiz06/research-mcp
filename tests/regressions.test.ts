@@ -4,13 +4,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { ResearchEngine } from "../src/core/engine.js";
+import { extractMatchingBlocks } from "../src/core/inspectors.js";
 import { clusterAndRankArtifacts } from "../src/core/linker.js";
 import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
 import { formatBriefOutput, formatInspectionOutput } from "../src/format.js";
+import { parseGhHostsYamlToken } from "../src/sources/github.js";
 import { SourceRegistry } from "../src/sources/registry.js";
 import { unwrapArdiaJson } from "../src/sources/x.js";
 import type { ResearchArtifact, SourceAdapter } from "../src/types.js";
-import { DiskTtlCache } from "../src/utils/cache.js";
+import { DiskTtlCache, HostBackoff } from "../src/utils/cache.js";
 import {
   classifyUrl,
   dedupeLinks,
@@ -409,5 +411,159 @@ describe("regression suite from code review", () => {
     });
     expect(formatted).toContain("- **License**: MIT");
     expect(formatted).toContain("- **Install**: `cargo add libsql`");
+  });
+
+  it("extracts matching markdown sections with --grep, prunes oversized disk cache, trips host backoff, and parses gh hosts.yml", async () => {
+    const doc = [
+      "# Huge Model Card",
+      "Intro boilerplate paragraph ".repeat(40),
+      "## Retrieval Usage",
+      "Use this exact query instruction prefix for short queries:",
+      "```python\ninstruction = 'Represent this sentence for searching relevant passages:'\n```",
+      "## License",
+      "MIT License",
+    ].join("\n\n");
+    const grepped = extractMatchingBlocks(doc, "instruction|prefix", 1200);
+    expect(grepped).toContain("## Retrieval Usage");
+    expect(grepped).toContain("Represent this sentence for searching relevant passages:");
+    expect(grepped).not.toContain("Intro boilerplate paragraph");
+
+    const token = parseGhHostsYamlToken(
+      "github.com:\n    user: alice\n    oauth_token: gho_test_token_123\n    git_protocol: https\n",
+    );
+    expect(token).toBe("gho_test_token_123");
+
+    const dir = await mkdtemp(join(tmpdir(), "research-mcp-backoff-"));
+    try {
+      const backoff = new HostBackoff({ dir: join(dir, "backoff"), enabled: true });
+      expect(await backoff.getActive("openalex")).toBeUndefined();
+      await backoff.trip("openalex", 30_000, "HTTP 429");
+      const active = await backoff.getActive("openalex");
+      expect(active?.reason).toBe("HTTP 429");
+
+      const cache = new DiskTtlCache<number>({
+        namespace: "prune",
+        dir: join(dir, "cache"),
+        defaultTtlMs: 60_000,
+        maxFiles: 3,
+        enabled: true,
+      });
+      await cache.set("a", 1);
+      await cache.set("b", 2);
+      await cache.set("c", 3);
+      await cache.set("d", 4);
+      // After exceeding maxFiles=3, pruning trims down to <=3
+      const pruned = await cache.pruneIfOversized();
+      expect(pruned).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("spreads multi-entity brief deep dives across distinct compared entities", async () => {
+    const nowIso = new Date().toISOString();
+    const adapter: SourceAdapter = {
+      id: "github",
+      name: "Mock GH",
+      description: "mock",
+      domains: ["software", "general"],
+      async getStatus() {
+        return { id: "github", name: "Mock GH", available: true, configured: true, domains: ["software"] };
+      },
+      async search() {
+        return {
+          source: "github",
+          durationMs: 5,
+          artifacts: [
+            {
+              id: "github:yjs/yjs",
+              kind: "repo",
+              source: "github",
+              title: "yjs/yjs",
+              url: "https://github.com/yjs/yjs",
+              summary: "Yjs CRDT framework",
+              authors: ["yjs"],
+              updatedAt: nowIso,
+              metrics: { stars: 22_000 },
+              tags: ["crdt"],
+              links: [],
+              canonicalKeys: ["github:yjs/yjs"],
+              sourceRank: 0,
+            },
+            {
+              id: "github:yjs/y-websocket",
+              kind: "repo",
+              source: "github",
+              title: "yjs/y-websocket",
+              url: "https://github.com/yjs/y-websocket",
+              summary: "Yjs websocket provider",
+              authors: ["yjs"],
+              updatedAt: nowIso,
+              metrics: { stars: 15_000 },
+              tags: ["crdt"],
+              links: [],
+              canonicalKeys: ["github:yjs/y-websocket"],
+              sourceRank: 1,
+            },
+            {
+              id: "github:automerge/automerge",
+              kind: "repo",
+              source: "github",
+              title: "automerge/automerge",
+              url: "https://github.com/automerge/automerge",
+              summary: "Automerge CRDT in Rust and TypeScript",
+              authors: ["automerge"],
+              updatedAt: nowIso,
+              metrics: { stars: 5000 },
+              tags: ["crdt"],
+              links: [],
+              canonicalKeys: ["github:automerge/automerge"],
+              sourceRank: 2,
+            },
+            {
+              id: "github:loro-dev/loro",
+              kind: "repo",
+              source: "github",
+              title: "loro-dev/loro",
+              url: "https://github.com/loro-dev/loro",
+              summary: "Loro Rust CRDT with TS bindings",
+              authors: ["loro-dev"],
+              updatedAt: nowIso,
+              metrics: { stars: 6000 },
+              tags: ["crdt"],
+              links: [],
+              canonicalKeys: ["github:loro-dev/loro"],
+              sourceRank: 3,
+            },
+          ],
+        };
+      },
+    };
+
+    const engine = new ResearchEngine(new SourceRegistry([adapter]));
+    // Stub inspect so the test stays 100% offline
+    engine.inspect = async (target: string) => ({
+      target,
+      kind: "repo",
+      source: "github",
+      title: target,
+      url: `https://github.com/${target.replace(/^github:/, "")}`,
+      links: [],
+      canonicalKeys: [target],
+      sections: [],
+    });
+
+    const out = await engine.brief({
+      query: "Yjs Automerge Loro Rust TypeScript CRDT",
+      domain: "software",
+      includeSaved: false,
+      inspectTop: 3,
+    });
+    const inspectedIds = out.deepDives.map((d) => d.cluster.primary.id).sort();
+    expect(inspectedIds).toEqual([
+      "github:automerge/automerge",
+      "github:loro-dev/loro",
+      "github:yjs/yjs",
+    ]);
   });
 });

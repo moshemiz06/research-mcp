@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type {
   AdapterStatus,
@@ -24,6 +27,31 @@ const execFileAsync = promisify(execFile);
 let cachedGhToken: string | null | undefined;
 let cachedTokenSource: "env" | "gh-cli" | "none" = "none";
 
+export function parseGhHostsYamlToken(yaml: string): string | undefined {
+  const lines = yaml.split(/\r?\n/);
+  let inGithub = false;
+  for (const line of lines) {
+    if (/^\S/.test(line)) {
+      inGithub = /^github\.com\s*:/.test(line.trim());
+      continue;
+    }
+    if (!inGithub) continue;
+    const match = line.match(/^\s+oauth_token\s*:\s*['"]?([^'"#\s]+)['"]?/);
+    if (match?.[1]) return match[1].trim();
+  }
+  return undefined;
+}
+
+async function readGhHostsYamlToken(): Promise<string | undefined> {
+  const xdgConfig = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
+  try {
+    const raw = await readFile(join(xdgConfig, "gh", "hosts.yml"), "utf8");
+    return parseGhHostsYamlToken(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function resolveGithubToken(): Promise<{
   token?: string;
   source: "env" | "gh-cli" | "none";
@@ -34,6 +62,12 @@ export async function resolveGithubToken(): Promise<{
   }
   if (cachedGhToken !== undefined) {
     return { token: cachedGhToken ?? undefined, source: cachedTokenSource };
+  }
+  const yamlToken = await readGhHostsYamlToken();
+  if (yamlToken) {
+    cachedGhToken = yamlToken;
+    cachedTokenSource = "gh-cli";
+    return { token: yamlToken, source: "gh-cli" };
   }
   try {
     const { stdout } = await execFileAsync("gh", ["auth", "token"], { timeout: 2500 });

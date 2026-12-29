@@ -121,3 +121,32 @@ Based directly on the Wave 1 diagnostics and live per-source latency profiling, 
 
 **Paired After vs. Before:** **8 Wins / 1 Tie / 1 Loss (+9.9 avg score)** — lifting a small/fast model (`Gemini Helium`) to **93.4/100** with **100% correctness**, **0% material errors**, and **17% fewer CLI calls**.
 
+---
+
+## Round 2 Upgrades: Batch Inspect, `--grep`, Resilience, Swarm Bench & Unseen Eval v2.1
+
+### Additional Upgrades Shipped
+- **Batch parallel `inspect` (`research inspect id1 id2 id3`):** Up to 5 targets inspected concurrently in one CLI call (`0.647s` total for `github:yjs/yjs` + `crates:libsql` + `pypi:sinter`).
+- **Surgical `--grep "<pattern>"` extraction (`inspect` + MCP `inspect_artifact`):** Filters huge READMEs, model cards, and papers down to matching sections/code blocks — including row-filtering large Markdown tables down to header + matching rows — before `maxChars` truncation.
+- **First-class `zenodo:<id>` and `kaggle:<owner/slug>` inspectors** + **multi-entity `brief` deep-dive coverage** (spreads deep-dive slots across distinct compared projects).
+- **Zero-spawn `gh/hosts.yml` token lookup**, **bounded disk-cache pruning (`--no-cache` + `research cache clear`)**, and **shared cross-process `HostBackoff` circuit breaker** with automatic **Crossref fallback** when OpenAlex rate-limits (HTTP 429) and 60s Zenodo timeout backoff.
+
+### 8-Worker Parallel Swarm Contention Benchmark (Live)
+8 concurrent CLI processes (6 searches + 1 multi-ecosystem batch inspect + 1 `--grep` HF model inspect) fired simultaneously:
+- **Cold 8-worker swarm:** **8/8 OK**, wall = **`5.29s`**, p50 = `4.76s`, max = `5.29s` (zero crashes/hangs; Crossref fallback served academic queries through live OpenAlex 429s).
+- **Warm 8-worker swarm (shared `DiskTtlCache`):** **8/8 OK**, wall = **`190ms`**, p50 = `177ms`, max = `184ms` (**28× faster**).
+
+### Unseen Eval v2.1 Hard Suite (`tasks-hard.json`, 6 Brand-New Tasks, ≤2 Calls/Task)
+
+Tested on `Gemini Helium (medium)` across source-code `--path` inspection (`H1`), 3-ecosystem batch verification (`H2`), model-card `--grep` (`H3`), strict Nov–Dec 2026 freshness (`H4`), crates.io disambiguation (`H5`), and Kaggle dataset + JWST arXiv discovery (`H6`):
+
+| Condition | N | Grounded Pass % | Correct % | Utility /4 | **Score /100** | Valid URLs | Avg Calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `no_tools` | 6 | 17% | 17% | 2.00 | 56.3 | 12 / 12 | 0.0 |
+| `search_web` | 6 | 50% | 100% | 3.75 | 88.5 | 12 / 12 | 1.7 |
+| **`research`** | 6 | **50%** | **100%** | **4.00** | **92.5** | **17 / 17** | **1.3** |
+
+- **`research` vs. `no_tools`:** **6W / 0T / 0L (+36.2)**
+- **`research` vs. `search_web`:** **4W / 1T / 1L (+4.0)** with **20% fewer calls** (`H1` `100G` in 1 call, `H2` `91C` in 1 call, `H3` `100G` in 1 call, `H4` `86C`, `H5` `96G` in 1 call, `H6` `82C`).
+
+
