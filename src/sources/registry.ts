@@ -13,9 +13,11 @@ import { LessWrongAdapter } from "./lesswrong.js";
 import { OpenAlexAdapter } from "./openalex.js";
 import { OpenReviewAdapter } from "./openreview.js";
 import { PackagesAdapter } from "./packages.js";
+import { RedditAdapter } from "./reddit.js";
 import { SemanticScholarAdapter } from "./semanticscholar.js";
 import { StackExchangeAdapter } from "./stackexchange.js";
 import { XAdapter } from "./x.js";
+import { YouTubeAdapter } from "./youtube.js";
 
 const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]> = {
   ai: [
@@ -27,7 +29,9 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "blogs",
     "lesswrong",
     "datasets",
+    "youtube",
     "hackernews",
+    "reddit",
     "bluesky",
     "x",
     "exa",
@@ -42,6 +46,8 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "github",
     "stackexchange",
     "huggingface",
+    "youtube",
+    "reddit",
     "bluesky",
     "hackernews",
     "x",
@@ -65,6 +71,8 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "packages",
     "blogs",
     "hackernews",
+    "youtube",
+    "reddit",
     "stackexchange",
     "bluesky",
     "x",
@@ -79,7 +87,9 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "blogs",
     "datasets",
     "lesswrong",
+    "youtube",
     "hackernews",
+    "reddit",
     "bluesky",
     "packages",
     "x",
@@ -125,6 +135,8 @@ export class SourceRegistry {
       new HackerNewsAdapter(),
       new BlueskyAdapter(),
       new PackagesAdapter(),
+      new YouTubeAdapter(),
+      new RedditAdapter(),
       new XAdapter(),
       new ExaAdapter(),
     ];

@@ -12,6 +12,7 @@ import { addWatch, loadRadarState, removeWatch, runRadar } from "./core/radar.js
 import {
   formatBriefOutput,
   formatInspectionOutput,
+  formatPulseOutput,
   formatRadarOutput,
   formatRelatedOutput,
   formatRemoveBookmarkOutput,
@@ -80,6 +81,8 @@ const VALID_SOURCES = new Set<SourceId>([
   "hackernews",
   "bluesky",
   "packages",
+  "youtube",
+  "reddit",
   "x",
   "exa",
 ]);
@@ -199,14 +202,17 @@ function getTags(parsed: ParsedArgs): string[] {
 const HELP_TEXT = `research — Autonomous multi-source research CLI & MCP server
 
 Commands:
-  research brief "<query>" [options]     Single-call dossier: search + auto-inspect top 3 hits
-                                         (boilerplate-stripped, token-budgeted)
+  research pulse "<query>" [options]     Fast mode (System 1, ~1s): compact live reality-check snapshot
+  research brief "<query>" [options]     Slow mode (System 2): categorized landscape map (~20 items) +
+                                         deep dives on top 3 hits (boilerplate-stripped, token-budgeted)
   research search "<query>" [options]    Fan-out search across GitHub, HF, arXiv, OpenReview,
-                                         OpenAlex, Europe PMC, Blogs (RSS), LessWrong, Kaggle/Zenodo,
-                                         StackExchange, HN, Bluesky, npm/crates (+ optional X)
+                                         OpenAlex (+ Crossref fallback), Europe PMC, Blogs (RSS), LessWrong,
+                                         Kaggle/Zenodo, StackExchange, YouTube, HN, Bluesky, npm/crates/PyPI
+                                         (+ optional Reddit & X)
   research trending [topic] [options]    Fresh HF Daily Papers, fast-moving GitHub repos, HN & Bluesky
   research inspect <id-or-url> [...]     Deep-read 1-5 targets in parallel: repo README/--path, paper (+ PDF),
-                                         HF model (+ config.json)/dataset, crates/npm/PyPI, Zenodo/Kaggle, HN
+                                         HF model (+ config.json)/dataset, crates/npm/PyPI, YouTube (+ transcript),
+                                         Zenodo/Kaggle, Reddit, HN
   research related <id-or-url> [options] Citation/reference graph, linked code, discussions & similar repos
   research watch <add|list|rm> [...]     Manage saved topic watches for incremental radar sweeps
   research radar [topic] [--peek]        Show ONLY new unseen items since your last check
@@ -279,6 +285,23 @@ export async function runCli(argv: string[]): Promise<void> {
     }
     console.error("Usage: research cache clear");
     process.exit(1);
+  }
+
+  if (cmd === "pulse") {
+    const query = parsed.positionals.join(" ").trim();
+    if (!query) {
+      console.error('Usage: research pulse "<query>" [--domain auto|ai|science|math|software|general] [--recency week|month|any] [--limit 8] [--no-cache] [--json]');
+      process.exit(1);
+    }
+    const result = await engine.pulse({
+      query,
+      domain: parseDomain(getVal(parsed, "--domain", "-d")),
+      recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
+      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 8),
+      noCache: parsed.flags.has("--no-cache"),
+    });
+    console.log(asJson ? JSON.stringify(result, null, 2) : formatPulseOutput(result));
+    return;
   }
 
   if (cmd === "brief") {

@@ -11,6 +11,7 @@ import { addWatch, loadRadarState, removeWatch, runRadar } from "./core/radar.js
 import {
   formatBriefOutput,
   formatInspectionOutput,
+  formatPulseOutput,
   formatRadarOutput,
   formatRelatedOutput,
   formatRemoveBookmarkOutput,
@@ -39,6 +40,8 @@ const SOURCE_IDS = [
   "hackernews",
   "bluesky",
   "packages",
+  "youtube",
+  "reddit",
   "x",
   "exa",
 ] as const;
@@ -55,10 +58,36 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
     },
     {
       instructions: [
-        "research-mcp gives you autonomous, cross-linked discovery across GitHub, Hugging Face (papers, models, datasets, Spaces), arXiv, OpenAlex, Hacker News, Bluesky, npm/crates.io, and optional X/Twitter & Exa backends.",
-        "When the user mentions a project idea, technical problem, research question, or domain they want to explore (AI, science, math, or software), proactively run `research_search` to discover existing repos, evals, benchmarks, papers, and practitioner discussions.",
-        "Always follow up promising hits with `inspect_artifact` (to read actual READMEs, paper abstracts/links, model cards, or HN critiques) and `find_related` (to trace citations, official code, and community discussions) before synthesizing your recommendations.",
+        "research-mcp gives you stateless, cross-linked discovery across GitHub, Hugging Face, arXiv, OpenReview, OpenAlex (+ Crossref fallback), Europe PMC, curated engineering blogs, LessWrong, Kaggle/Zenodo, StackExchange, YouTube (with descriptions/transcripts), Hacker News, Bluesky, npm/crates/PyPI, and optional Reddit, X/Twitter & Exa backends.",
+        "Use two gears (Thinking, Fast and Slow): call `research_pulse` (~1s) for quick everyday reality checks on any fast-moving claim, trend, consensus, tool, or release; call `research_brief` for a wide categorized landscape map (~20 items across papers, code, datasets, blogs, talks, and discussions) plus deep dives when brainstorming an idea or designing a system.",
+        "Follow up with `inspect_artifact` (with optional `path` or `grep`) and `find_related` to verify specifics and surface trade-offs/criticisms before synthesizing.",
       ].join(" "),
+    },
+  );
+
+  server.registerTool(
+    "research_pulse",
+    {
+      title: "Fast Reality Check (System 1 Pulse)",
+      description:
+        "Fast (~1s), compact reality-check snapshot across top live sources with no heavy deep-dives. Use during normal everyday work whenever you want a quick freshness check on any fast-moving topic, consensus, release, model, library, or claim.",
+      inputSchema: {
+        query: z.string().min(1).describe("Concise search query for a fast live pulse."),
+        domain: z.enum(DOMAINS).default("auto").describe("Domain routing hint."),
+        recency: z.enum(RECENCY).default("any").describe("Optional recency filter."),
+        limit: z.number().int().min(3).max(12).default(8).describe("Number of compact hits (default: 8)."),
+      },
+    },
+    async (args) => {
+      const result = await engine.pulse({
+        query: args.query,
+        domain: args.domain,
+        recency: args.recency,
+        limit: args.limit,
+      });
+      return {
+        content: [{ type: "text", text: formatPulseOutput(result) }],
+      };
     },
   );
 

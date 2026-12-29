@@ -14,6 +14,8 @@ export type SourceId =
   | "hackernews"
   | "bluesky"
   | "packages"
+  | "youtube"
+  | "reddit"
   | "x"
   | "exa";
 
@@ -26,6 +28,7 @@ export type ArtifactKind =
   | "dataset"
   | "space"
   | "discussion"
+  | "video"
   | "post"
   | "package"
   | "webpage";

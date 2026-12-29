@@ -8,6 +8,7 @@ import type {
 import type {
   RelatedOutput,
   ResearchBriefOutput,
+  ResearchPulseOutput,
   ResearchSearchOutput,
   TrendingOutput,
 } from "./core/engine.js";
@@ -276,11 +277,73 @@ export function formatRelatedOutput(res: RelatedOutput): string {
   return lines.join("\n");
 }
 
+export function formatPulseOutput(pulse: ResearchPulseOutput): string {
+  const lines: string[] = [
+    `# Fast Pulse: "${pulse.query}"`,
+    `Domain: **${pulse.resolvedDomain}** | **${pulse.clusters.length}** quick hits in **${pulse.durationMs}ms** (${pulse.sourcesQueried.join(", ")})`,
+  ];
+
+  if (pulse.warnings.length > 0) {
+    lines.push(`_Notes: ${pulse.warnings.slice(0, 3).join("; ")}_`);
+  }
+
+  if (pulse.clusters.length === 0) {
+    lines.push("\nNo fast matches found. Try `research brief` for a wider multi-source landscape sweep.");
+    return lines.join("\n");
+  }
+
+  lines.push("");
+  for (const [i, c] of pulse.clusters.entries()) {
+    const m = formatMetrics(mergeMetrics(c));
+    const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
+    const meta = [c.primary.kind, c.sources.join("+"), date, m || null]
+      .filter(Boolean)
+      .join(" · ");
+    lines.push(
+      `${i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${c.primary.summary.slice(0, 180)}`,
+    );
+  }
+  lines.push(
+    "\n_Fast check complete. Use `research inspect <id>` for exact details or `research brief` for a full categorized landscape._",
+  );
+  return lines.join("\n");
+}
+
+function landscapeCategory(c: ClusteredResult): string {
+  if (c.primary.source === "blogs") return "Engineering Blogs & Writeups";
+  switch (c.primary.kind) {
+    case "paper":
+      return "Papers & Preprints";
+    case "repo":
+    case "package":
+      return "Open-Source Code & Packages";
+    case "model":
+    case "dataset":
+    case "space":
+      return "Models & Datasets";
+    case "video":
+    case "discussion":
+    case "post":
+      return "Talks, Videos & Community Discussions";
+    default:
+      return "Engineering Blogs & Writeups";
+  }
+}
+
+const LANDSCAPE_BUCKET_ORDER = [
+  "Papers & Preprints",
+  "Open-Source Code & Packages",
+  "Models & Datasets",
+  "Engineering Blogs & Writeups",
+  "Talks, Videos & Community Discussions",
+];
+
 export function formatBriefOutput(brief: ResearchBriefOutput): string {
-  const budget = brief.maxChars || 12_000;
+  const budget = brief.maxChars || 14_000;
+  const allClusters = [...brief.deepDives.map((d) => d.cluster), ...brief.additionalResults];
   const headerLines: string[] = [
-    `# Research Brief: "${brief.query}"`,
-    `Domain: **${brief.resolvedDomain}** | Scanned **${brief.totalArtifacts}** artifacts across ${brief.sourcesQueried.join(", ")} | Deep-inspected top **${brief.deepDives.length}**`,
+    `# Research Landscape & Brief: "${brief.query}"`,
+    `Domain: **${brief.resolvedDomain}** | Scanned **${brief.totalArtifacts}** artifacts across ${brief.sourcesQueried.join(", ")} | Mapped **${allClusters.length}** items · Deep-inspected **${brief.deepDives.length}**`,
   ];
 
   if (brief.warnings.length > 0) {
@@ -292,28 +355,47 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     headerLines.push(...formatSavedBookmarksInlineSection(brief.savedBookmarks));
   }
 
-  // Reserve ~22% of budget for the "Other High-Signal Results" index when present
-  const additionalBlockLines: string[] = [];
+  // Build categorized bird's-eye Landscape Map covering all returned items (beyond just the top 3!)
+  const landscapeLines: string[] = [];
   if (brief.additionalResults.length > 0) {
-    additionalBlockLines.push("## Other High-Signal Results\n");
-    for (const [i, c] of brief.additionalResults.entries()) {
-      const m = formatMetrics(mergeMetrics(c));
-      const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
-      const meta = [c.primary.kind, c.sources.join("+"), date, m || null]
-        .filter(Boolean)
-        .join(" · ");
-      additionalBlockLines.push(
-        `${brief.deepDives.length + i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${c.primary.summary.slice(0, 180)}`,
-      );
+    const grouped = new Map<string, ClusteredResult[]>();
+    for (const c of allClusters) {
+      const cat = landscapeCategory(c);
+      const list = grouped.get(cat) ?? [];
+      list.push(c);
+      grouped.set(cat, list);
+    }
+    const deepDiveIds = new Set(brief.deepDives.map((d) => d.cluster.primary.id));
+    landscapeLines.push("\n## Landscape Map (Broader Field Overview)");
+    for (const cat of LANDSCAPE_BUCKET_ORDER) {
+      const items = grouped.get(cat);
+      if (!items || items.length === 0) continue;
+      landscapeLines.push(`\n### ${cat} (${items.length})`);
+      for (const c of items.slice(0, 6)) {
+        const m = formatMetrics(mergeMetrics(c));
+        const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
+        const star = deepDiveIds.has(c.primary.id) ? " *(deep-dived below)*" : "";
+        const meta = [c.sources.join("+"), date, m || null].filter(Boolean).join(" · ");
+        const blurb = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, 140);
+        landscapeLines.push(
+          `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`,
+        );
+      }
     }
   }
-  const additionalReserve =
-    additionalBlockLines.length > 0
-      ? Math.min(additionalBlockLines.join("\n").length + 4, Math.floor(budget * 0.25))
-      : 0;
 
   const headerText = headerLines.join("\n");
-  const deepDiveTotalBudget = Math.max(400, budget - headerText.length - additionalReserve - 40);
+  const rawLandscapeText = landscapeLines.join("\n");
+  const landscapeBudget =
+    rawLandscapeText.length > 0
+      ? Math.min(rawLandscapeText.length, Math.floor(budget * 0.36))
+      : 0;
+  const landscapeText =
+    landscapeBudget > 0 && rawLandscapeText.length > landscapeBudget
+      ? `${rawLandscapeText.slice(0, Math.max(0, landscapeBudget - 1)).trimEnd()}…`
+      : rawLandscapeText;
+
+  const deepDiveTotalBudget = Math.max(400, budget - headerText.length - landscapeText.length - 40);
   const perDiveBudget = Math.max(
     250,
     Math.floor(deepDiveTotalBudget / Math.max(brief.deepDives.length, 1)),
@@ -327,6 +409,9 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
       `### ${idx + 1}. ${c.primary.title}`,
       `- **ID**: \`${c.primary.id}\` | **URL**: ${c.primary.url} | **Sources**: ${c.sources.join(" + ")}${m ? ` | ${m}` : ""}`,
     ];
+    if (typeof dive.inspection?.meta?.license === "string" && dive.inspection.meta.license.trim()) {
+      diveLines.push(`- **License**: ${dive.inspection.meta.license.trim()}`);
+    }
 
     const keyLinks = c.allLinks
       .filter((l) => l.url !== c.primary.url && l.type !== "other")
@@ -363,19 +448,9 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     deepDiveBlocks.push(`${diveLines.join("\n")}\n`);
   }
 
-  let output = `${headerText}\n${deepDiveBlocks.join("\n")}`;
-
-  if (additionalBlockLines.length > 0) {
-    const remaining = budget - output.length - 2;
-    if (remaining > 120) {
-      const extraText = additionalBlockLines.join("\n");
-      const trimmedExtra =
-        extraText.length > remaining
-          ? `${extraText.slice(0, remaining - 1).trimEnd()}…`
-          : extraText;
-      output = `${output}\n${trimmedExtra}`;
-    }
-  }
+  let output = landscapeText
+    ? `${headerText}\n${landscapeText}\n${deepDiveBlocks.join("\n")}`
+    : `${headerText}\n${deepDiveBlocks.join("\n")}`;
 
   if (output.length > budget) {
     output = `${output.slice(0, Math.max(0, budget - 1)).trimEnd()}…`;

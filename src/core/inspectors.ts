@@ -24,6 +24,8 @@ import {
   type OpenAlexWork,
 } from "../sources/openalex.js";
 import type { OpenReviewNote } from "../sources/openreview.js";
+import { inspectRedditThread } from "../sources/reddit.js";
+import { inspectYouTubeVideo } from "../sources/youtube.js";
 
 const MAX_PDF_BYTES = 15 * 1024 * 1024;
 
@@ -1646,7 +1648,7 @@ async function inspectKaggleDataset(slug: string): Promise<InspectionResult> {
 }
 
 const KNOWN_SCHEMELESS_HOSTS =
-  /^(?:www\.)?(?:huggingface\.co|github\.com|arxiv\.org|crates\.io|npmjs\.com|pypi\.org|openreview\.net|lesswrong\.com|alignmentforum\.org|zenodo\.org|kaggle\.com|news\.ycombinator\.com)\//i;
+  /^(?:www\.|old\.|m\.)?(?:huggingface\.co|github\.com|arxiv\.org|crates\.io|npmjs\.com|pypi\.org|openreview\.net|lesswrong\.com|alignmentforum\.org|zenodo\.org|kaggle\.com|news\.ycombinator\.com|youtube\.com|youtu\.be|reddit\.com)\//i;
 
 export async function inspectArtifact(
   target: string,
@@ -1742,6 +1744,24 @@ export async function inspectArtifact(
   );
   if (kaggleMatch?.[1]) {
     return finalize(await inspectKaggleDataset(kaggleMatch[1]));
+  }
+
+  // 1i. YouTube video (metadata, chapters, links + best-effort spoken transcript)
+  const ytMatch =
+    trimmed.match(/^youtube:([A-Za-z0-9_-]{11})$/i) ??
+    trimmed.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch\?[^#\s]*v=([A-Za-z0-9_-]{11})/i) ??
+    trimmed.match(/^https?:\/\/(?:www\.)?youtu\.be\/([A-Za-z0-9_-]{11})/i) ??
+    trimmed.match(/^https?:\/\/(?:www\.)?youtube\.com\/(?:live|shorts)\/([A-Za-z0-9_-]{11})/i);
+  if (ytMatch?.[1]) {
+    return finalize(await inspectYouTubeVideo(ytMatch[1], maxChars));
+  }
+
+  // 1j. Reddit thread
+  const redditMatch =
+    trimmed.match(/^reddit:([a-z0-9]+)$/i) ??
+    trimmed.match(/^https?:\/\/(?:www\.|old\.|np\.)?reddit\.com\/(?:r\/[^/]+\/)?comments\/([a-z0-9]+)/i);
+  if (redditMatch?.[1]) {
+    return finalize(await inspectRedditThread(redditMatch[1], maxChars));
   }
 
   // 2a. GitHub Issue / Pull Request

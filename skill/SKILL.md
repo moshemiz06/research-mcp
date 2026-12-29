@@ -1,33 +1,39 @@
 ---
 name: research
-description: Proactively discover prior art, papers, open-source repos, engineering blogs, models, datasets, and builder discussions via the `research` CLI whenever the user brings up a new idea, technical problem, or project to explore.
+description: Stateless, live multi-source research via the `research` CLI with two gears — Fast mode (`research pulse`) for quick everyday reality checks on any fast-moving claim, trend, consensus, or tool, and Slow mode (`research brief`) for full categorized landscape mapping and idea sparring.
 ---
 
 # Autonomous Research (`research` CLI)
 
-Use the `research` CLI whenever the user brings up an idea, technical problem, research interest, or project ("I'm interested in making agents better at orchestration", "has anyone built X?", "what's the state of the art in Y?") so you ground recommendations in real repos, engineering writeups, benchmarks, datasets, papers, and practitioner discussions rather than memory alone.
+Use the `research` CLI in **two gears** (Thinking, Fast and Slow):
+
+1. **Fast Mode — `research pulse "<query>"` (System 1, ~1s)**
+   - Use during normal everyday conversations whenever you're about to rely on a fact, consensus, trend, benchmark, release, library, or scientific finding that moves quickly or might have changed.
+   - Returns a tight, compact snapshot of top live hits with zero bloat — keeps you effortlessly current without slowing down the conversation.
+
+2. **Slow Mode — `research brief "<query>"` (System 2, Full Landscape + Deep Dives)**
+   - Use whenever the user pitches a new idea, asks what exists in a space, weighs an architectural trade-off, or explores a technical/scientific topic deeply.
+   - Returns a **categorized bird's-eye Landscape Map** (~20 items across Papers, Open-Source Code & Packages, Models & Datasets, Engineering Blogs, and Talks/Videos/Community Discussions) **plus** deep dives on the top flagship pieces.
+   - **Don't stop at "top 3":** Read the whole Landscape Map first so you understand the broader field and competing approaches, then synthesize:
+     - What the overall landscape looks like (main schools of thought & key ecosystems)
+     - What is already well-solved vs. where builders report real trade-offs or limitations
+     - What genuine open gaps remain for what the user wants to build
 
 ## Commands
 
 ```sh
-research brief "<query>" [--domain auto|ai|science|math|software|general] [--inspect-top 3] [--max-chars 12000] [--with-x]
+research pulse "<query>" [--domain auto|ai|science|math|software|general] [--recency week|month|any] [--limit 8]
+research brief "<query>" [--domain ...] [--limit 20] [--inspect-top 3] [--max-chars 14000] [--with-x]
 research search "<query>" [--domain ...] [--recency week|month|year|any] [--sort relevance|recent|popular] [--limit 12] [--with-x] [--sources a,b] [--json]
-research trending [topic] [--limit 12]
 research inspect <id-or-url> [id2 ...] [--path dir/or/file] [--grep pattern] [--full] [--max-chars 12000] [--no-cache]
 research related <id-or-url> [--limit 8]
-research watch <add|list|rm> ["<query>"] [--domain ...] [--recency week|month]
-research radar [topic] [--peek]
-research cache clear
-research save <url-or-id> [note...] [--tag a,b] [--project name]
-research saved [query] [--tag a] [--project name] [--origin manual|github_star|x_bookmark]
-research unsave <id-or-url>
-research sync-bookmarks [--github] [--x]
+research trending [topic] [--limit 12]
 research sources
 ```
 
-## Workflow
+## Follow-Up Tactics (Aim for 1–3 Total Calls)
 
-1. **Fast dossier (`research brief`)** — Start with **1 `research brief "<query>"`** for one-call search + kind-diverse / multi-entity top-3 deep inspection with boilerplate stripping.
-2. **1–2 targeted follow-ups (`research search` / `research inspect`)** — Aim for **2–3 total calls per topic** as the default sweet spot (go deeper when genuinely needed). Pass up to **5 targets to `research inspect id1 id2 id3`** in parallel in one call, filter long docs with `--grep "install|usage"`, inspect specific repo folders/files (`--path evals/`), full arXiv/PDF text (`--full` or `.pdf` URL), HF models (includes `config.json`)/collections/datasets, `crates:`/`npm:`/`pypi:` packages, `zenodo:`/`kaggle:` datasets, LessWrong posts, or HN threads.
-3. **Trace the graph (`research related`)** — Follow citations, references, linked code/datasets, and discussions.
-4. **Ongoing radar (`research watch` / `research radar`)** — Track saved topics and surface only unseen new drops since last check.
+- **Batch inspect in 1 call:** Pass up to 5 targets to `research inspect id1 id2 id3` in parallel (supports GitHub repos/issues, arXiv/PDFs, HF models with `config.json`, `crates:`, `npm:`, `pypi:`, `youtube:` with descriptions/transcripts, `zenodo:`, `kaggle:`, `reddit:`, LessWrong, and HN).
+- **Cut through huge docs with `--grep`:** On long READMEs, model cards, or papers, pass `--grep "install|usage|limitation"` to pull only matching sections and table rows.
+- **Check reality & trade-offs:** Use `--sources github_issues`, HN/Reddit/LessWrong discussions, or `research related` to check caveats, criticisms, and open issues before recommending a tool.
+- **Stay stateless by default:** Pull fresh live primary sources rather than relying on stale summaries.

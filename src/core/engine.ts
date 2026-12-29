@@ -48,6 +48,15 @@ export interface ResearchSearchOutput {
   savedBookmarks?: BookmarkMatch[];
 }
 
+export interface ResearchPulseOutput {
+  query: string;
+  resolvedDomain: Exclude<DomainCategory, "auto">;
+  sourcesQueried: SourceId[];
+  durationMs: number;
+  clusters: ClusteredResult[];
+  warnings: string[];
+}
+
 export interface ResearchBriefOutput {
   query: string;
   resolvedDomain: Exclude<DomainCategory, "auto">;
@@ -163,6 +172,7 @@ export class ResearchEngine {
     includeX?: boolean;
     includeSaved?: boolean;
     noCache?: boolean;
+    adapterDeadlineMs?: number;
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
@@ -211,9 +221,10 @@ export class ResearchEngine {
       };
 
       const adapterDeadlineMs =
-        params.sources && params.sources.length > 0
+        params.adapterDeadlineMs ??
+        (params.sources && params.sources.length > 0
           ? EXPLICIT_SOURCE_ADAPTER_TIMEOUT_MS
-          : MULTI_SOURCE_ADAPTER_TIMEOUT_MS;
+          : MULTI_SOURCE_ADAPTER_TIMEOUT_MS);
       const settled = await Promise.allSettled(
         selected.map((adapter) => runAdapterWithDeadline(adapter, searchQuery, adapterDeadlineMs)),
       );
@@ -452,9 +463,66 @@ export class ResearchEngine {
   }
 
   /**
-   * Single-call compound dossier: searches across sources, keeps high-signal
-   * clusters, auto-inspects the top 2-4 artifacts in parallel with boilerplate
-   * stripping, and enforces a total character budget.
+   * System 1 (Fast Mode): sub-2s compact reality-check snapshot across fast primary
+   * sources (no deep inspection, tight per-adapter deadline). Built for everyday
+   * quick verification of claims, releases, consensus, and trends.
+   */
+  async pulse(params: {
+    query: string;
+    domain?: DomainCategory;
+    recency?: RecencyWindow;
+    limit?: number;
+    noCache?: boolean;
+  }): Promise<ResearchPulseOutput> {
+    const started = Date.now();
+    const domain = params.domain ?? "auto";
+    const recency = params.recency ?? "any";
+    const limit = Math.min(Math.max(params.limit ?? 8, 3), 12);
+
+    const fastSourcesByDomain: Record<Exclude<DomainCategory, "auto">, SourceId[]> = {
+      ai: ["github", "huggingface", "arxiv", "blogs", "hackernews", "youtube"],
+      software: ["github", "packages", "blogs", "hackernews", "youtube"],
+      science: ["arxiv", "europepmc", "github", "blogs", "youtube"],
+      math: ["arxiv", "stackexchange", "github", "hackernews"],
+      general: ["github", "arxiv", "blogs", "hackernews", "youtube", "packages"],
+    };
+
+    const { resolvedDomain } = await this.registry.selectAdapters({
+      query: params.query,
+      domain,
+    });
+    const fastSources = fastSourcesByDomain[resolvedDomain] ?? fastSourcesByDomain.general;
+
+    const searchOut = await this.search({
+      query: params.query,
+      domain: resolvedDomain,
+      sources: fastSources,
+      includeX: false,
+      includeSaved: false,
+      noCache: params.noCache,
+      adapterDeadlineMs: 2_800,
+      recency,
+      sort: "relevance",
+      limit,
+    });
+
+    return {
+      query: searchOut.query,
+      resolvedDomain: searchOut.resolvedDomain,
+      sourcesQueried: searchOut.sourcesQueried,
+      durationMs: Date.now() - started,
+      clusters: searchOut.clusters.slice(0, limit),
+      warnings: searchOut.sourceStats
+        .filter((s) => s.warning)
+        .map((s) => `${s.source}: ${s.warning}`),
+    };
+  }
+
+  /**
+   * System 2 (Slow Mode — Full Landscape + Deep Dives): searches widely across sources,
+   * returns a categorized landscape map (~18-22 items across papers, code, datasets,
+   * blogs, talks, and discussions), auto-inspects the top 3-4 flagship artifacts in
+   * parallel with boilerplate stripping, and enforces a total character budget.
    */
   async brief(params: {
     query: string;
@@ -463,6 +531,7 @@ export class ResearchEngine {
     includeX?: boolean;
     includeSaved?: boolean;
     noCache?: boolean;
+    adapterDeadlineMs?: number;
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
@@ -470,11 +539,11 @@ export class ResearchEngine {
     maxChars?: number;
     filters?: SearchQuery["filters"];
   }): Promise<ResearchBriefOutput> {
-    const limit = Math.min(Math.max(params.limit ?? 10, 3), 25);
+    const limit = Math.min(Math.max(params.limit ?? 20, 3), 30);
     const inspectTop = Math.min(Math.max(params.inspectTop ?? 3, 1), 5);
-    const totalBudget = Math.min(Math.max(params.maxChars ?? 12_000, 1500), 30_000);
-    // Reserve ~35% for headers, metadata, links, and remaining results; split remainder proportionally
-    const perInspectBudget = Math.max(400, Math.floor((totalBudget * 0.62) / inspectTop));
+    const totalBudget = Math.min(Math.max(params.maxChars ?? 14_000, 1500), 30_000);
+    // Reserve budget for header + categorized landscape map + deep dives
+    const perInspectBudget = Math.max(400, Math.floor((totalBudget * 0.56) / inspectTop));
 
     const searchOut = await this.search({
       query: params.query,
@@ -578,7 +647,9 @@ export class ResearchEngine {
           cluster.primary.id.startsWith("npm:") ||
           cluster.primary.id.startsWith("pypi:") ||
           cluster.primary.id.startsWith("zenodo:") ||
-          cluster.primary.id.startsWith("kaggle:")
+          cluster.primary.id.startsWith("kaggle:") ||
+          cluster.primary.id.startsWith("youtube:") ||
+          cluster.primary.id.startsWith("reddit:")
             ? cluster.primary.id
             : cluster.primary.url;
         try {

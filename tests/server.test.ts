@@ -62,6 +62,7 @@ describe("MCP server protocol integration", () => {
       "list_sources",
       "remove_bookmark",
       "research_brief",
+      "research_pulse",
       "research_radar",
       "research_search",
       "research_trending",

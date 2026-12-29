@@ -7,10 +7,12 @@ import { ResearchEngine } from "../src/core/engine.js";
 import { extractMatchingBlocks } from "../src/core/inspectors.js";
 import { clusterAndRankArtifacts } from "../src/core/linker.js";
 import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
-import { formatBriefOutput, formatInspectionOutput } from "../src/format.js";
+import { formatBriefOutput, formatInspectionOutput, formatPulseOutput } from "../src/format.js";
 import { parseGhHostsYamlToken } from "../src/sources/github.js";
+import { normalizeRedditPost } from "../src/sources/reddit.js";
 import { SourceRegistry } from "../src/sources/registry.js";
 import { unwrapArdiaJson } from "../src/sources/x.js";
+import { parseVttTranscript, parseYouTubeSearchHtml } from "../src/sources/youtube.js";
 import type { ResearchArtifact, SourceAdapter } from "../src/types.js";
 import { DiskTtlCache, HostBackoff } from "../src/utils/cache.js";
 import {
@@ -565,5 +567,170 @@ describe("regression suite from code review", () => {
       "github:loro-dev/loro",
       "github:yjs/yjs",
     ]);
+  });
+
+  it("parses YouTube search HTML, deduplicates VTT transcripts, normalizes Reddit posts, and formats categorized Landscape + Fast Pulse outputs", () => {
+    const fakeYtHtml = `<script>var ytInitialData = ${JSON.stringify({
+      contents: {
+        twoColumnSearchResultsRenderer: {
+          primaryContents: {
+            sectionListRenderer: {
+              contents: [
+                {
+                  itemSectionRenderer: {
+                    contents: [
+                      {
+                        videoRenderer: {
+                          videoId: "abc12345678",
+                          title: { runs: [{ text: "Building Fast CRDTs in Rust" }] },
+                          ownerText: { runs: [{ text: "SystemsConf" }] },
+                          lengthText: { simpleText: "32:10" },
+                          viewCountText: { simpleText: "14,200 views" },
+                          publishedTimeText: { simpleText: "2 months ago" },
+                          descriptionSnippet: { runs: [{ text: "Deep dive into Loro and Yjs internals." }] },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    })};</script>`;
+    const vids = parseYouTubeSearchHtml(fakeYtHtml, 5);
+    expect(vids).toHaveLength(1);
+    expect(vids[0]!.videoId).toBe("abc12345678");
+    expect(vids[0]!.views).toBe(14200);
+    expect(vids[0]!.channel).toBe("SystemsConf");
+
+    const vtt = [
+      "WEBVTT",
+      "Kind: captions",
+      "Language: en",
+      "",
+      "00:00:01.000 --> 00:00:03.000",
+      "Welcome to the talk on speculative decoding",
+      "",
+      "00:00:03.000 --> 00:00:05.000",
+      "Welcome to the talk on speculative decoding and KV caches.",
+      "",
+      "00:00:05.000 --> 00:00:07.000",
+      "<c>Next we show a 2.4x speedup.</c>",
+    ].join("\n");
+    const transcript = parseVttTranscript(vtt);
+    expect(transcript).toBe("Welcome to the talk on speculative decoding and KV caches. Next we show a 2.4x speedup.");
+
+    const reddit = normalizeRedditPost(
+      {
+        id: "1abcde",
+        title: "Comparing Loro vs Yjs in production",
+        subreddit: "rust",
+        author: "builder42",
+        score: 185,
+        num_comments: 44,
+        permalink: "/r/rust/comments/1abcde/comparing_loro_vs_yjs/",
+        selftext: "Check out https://github.com/loro-dev/loro",
+        created_utc: 1760000000,
+      },
+      0,
+    );
+    expect(reddit?.id).toBe("reddit:1abcde");
+    expect(reddit?.canonicalKeys).toContain("github:loro-dev/loro");
+    expect(reddit?.title).toBe("[r/rust] Comparing Loro vs Yjs in production");
+
+    const pulseText = formatPulseOutput({
+      query: "rust crdt",
+      resolvedDomain: "software",
+      sourcesQueried: ["github", "youtube"],
+      durationMs: 420,
+      warnings: [],
+      clusters: [
+        {
+          primary: {
+            id: "youtube:abc12345678",
+            kind: "video",
+            source: "youtube",
+            title: "Building Fast CRDTs in Rust",
+            url: "https://www.youtube.com/watch?v=abc12345678",
+            summary: "Deep dive into Loro and Yjs internals.",
+            authors: ["SystemsConf"],
+            metrics: {},
+            tags: ["youtube"],
+            links: [],
+            canonicalKeys: ["youtube:abc12345678"],
+          },
+          corroborations: [],
+          sources: ["youtube"],
+          canonicalKeys: ["youtube:abc12345678"],
+          allLinks: [],
+          relevance: 0.9,
+          score: 5,
+        },
+      ],
+    });
+    expect(pulseText).toContain("# Fast Pulse:");
+    expect(pulseText).toContain("Building Fast CRDTs in Rust");
+
+    const briefText = formatBriefOutput({
+      query: "rust crdt",
+      resolvedDomain: "software",
+      sourcesQueried: ["github", "youtube"],
+      totalArtifacts: 2,
+      maxChars: 5000,
+      warnings: [],
+      deepDives: [
+        {
+          cluster: {
+            primary: {
+              id: "github:loro-dev/loro",
+              kind: "repo",
+              source: "github",
+              title: "loro-dev/loro",
+              url: "https://github.com/loro-dev/loro",
+              summary: "Rust CRDT library",
+              authors: ["loro-dev"],
+              metrics: { stars: 6500 },
+              tags: ["rust"],
+              links: [],
+              canonicalKeys: ["github:loro-dev/loro"],
+            },
+            corroborations: [],
+            sources: ["github"],
+            canonicalKeys: ["github:loro-dev/loro"],
+            allLinks: [],
+            relevance: 0.95,
+            score: 8,
+          },
+        },
+      ],
+      additionalResults: [
+        {
+          primary: {
+            id: "youtube:abc12345678",
+            kind: "video",
+            source: "youtube",
+            title: "Building Fast CRDTs in Rust",
+            url: "https://www.youtube.com/watch?v=abc12345678",
+            summary: "Deep dive into Loro and Yjs internals.",
+            authors: ["SystemsConf"],
+            metrics: {},
+            tags: ["youtube"],
+            links: [],
+            canonicalKeys: ["youtube:abc12345678"],
+          },
+          corroborations: [],
+          sources: ["youtube"],
+          canonicalKeys: ["youtube:abc12345678"],
+          allLinks: [],
+          relevance: 0.85,
+          score: 5,
+        },
+      ],
+    });
+    expect(briefText).toContain("## Landscape Map (Broader Field Overview)");
+    expect(briefText).toContain("### Open-Source Code & Packages");
+    expect(briefText).toContain("### Talks, Videos & Community Discussions");
   });
 });
