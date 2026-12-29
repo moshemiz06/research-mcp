@@ -19,7 +19,7 @@ import {
   normalizeGithubRepo,
   recencyToCutoffDate,
 } from "../utils/identifiers.js";
-import { extractComparisonEntities } from "../utils/query.js";
+import { extractComparisonEntities, relaxLexicalQuery } from "../utils/query.js";
 import { fetchHnFrontPage } from "../sources/hackernews.js";
 import { fetchHfDailyPapers } from "../sources/huggingface.js";
 import {
@@ -27,7 +27,7 @@ import {
   openAlexParams,
   type OpenAlexWork,
 } from "../sources/openalex.js";
-import { SourceRegistry } from "../sources/registry.js";
+import { inferDomain, SourceRegistry } from "../sources/registry.js";
 import { findRelevantBookmarks, type BookmarkMatch } from "./bookmarks.js";
 import { inspectArtifact } from "./inspectors.js";
 import { clusterAndRankArtifacts } from "./linker.js";
@@ -503,17 +503,14 @@ export class ResearchEngine {
     const limit = Math.min(Math.max(params.limit ?? 8, 3), 12);
 
     const fastSourcesByDomain: Record<Exclude<DomainCategory, "auto">, SourceId[]> = {
-      ai: ["github", "huggingface", "arxiv", "blogs", "hackernews", "youtube"],
-      software: ["github", "packages", "blogs", "hackernews", "youtube"],
-      science: ["arxiv", "europepmc", "github", "blogs", "youtube"],
-      math: ["arxiv", "stackexchange", "github", "hackernews"],
-      general: ["github", "arxiv", "blogs", "hackernews", "youtube", "packages"],
+      ai: ["github", "huggingface", "arxiv", "packages", "hackernews"],
+      software: ["github", "packages", "hackernews", "arxiv"],
+      science: ["arxiv", "europepmc", "github", "huggingface"],
+      math: ["arxiv", "stackexchange", "github"],
+      general: ["github", "huggingface", "arxiv", "packages", "hackernews"],
     };
 
-    const { resolvedDomain } = await this.registry.selectAdapters({
-      query: params.query,
-      domain,
-    });
+    const resolvedDomain = domain === "auto" ? inferDomain(params.query) : domain;
     const fastSources = fastSourcesByDomain[resolvedDomain] ?? fastSourcesByDomain.general;
 
     const searchOut = await this.search({
@@ -523,7 +520,7 @@ export class ResearchEngine {
       includeX: false,
       includeSaved: false,
       noCache: params.noCache,
-      adapterDeadlineMs: 2_800,
+      adapterDeadlineMs: 1_550,
       recency,
       sort: "relevance",
       limit,
@@ -568,7 +565,7 @@ export class ResearchEngine {
     // Reserve budget for header + categorized landscape map + deep dives
     const perInspectBudget = Math.max(400, Math.floor((totalBudget * 0.56) / inspectTop));
 
-    const searchOut = await this.search({
+    let searchOut = await this.search({
       query: params.query,
       domain: params.domain,
       sources: params.sources,
@@ -580,6 +577,42 @@ export class ResearchEngine {
       limit,
       filters: params.filters,
     });
+
+    // Broaden verbose/over-constrained landscape queries when too few clusters return
+    if (searchOut.clusters.length < Math.min(10, limit)) {
+      const relaxed = relaxLexicalQuery(params.query);
+      if (relaxed) {
+        const broad = await this.search({
+          query: relaxed,
+          domain: params.domain ?? searchOut.resolvedDomain,
+          sources: params.sources,
+          includeX: false,
+          includeSaved: false,
+          noCache: params.noCache,
+          adapterDeadlineMs: 3_500,
+          recency: params.recency,
+          sort: params.sort,
+          limit,
+          filters: params.filters,
+        }).catch(() => undefined);
+
+        if (broad && broad.clusters.length > 0) {
+          const seenClusterIds = new Set(searchOut.clusters.map((c) => c.primary.id));
+          const merged = [...searchOut.clusters];
+          for (const c of broad.clusters) {
+            if (!seenClusterIds.has(c.primary.id)) {
+              seenClusterIds.add(c.primary.id);
+              merged.push(c);
+            }
+          }
+          searchOut = {
+            ...searchOut,
+            totalArtifacts: searchOut.totalArtifacts + broad.totalArtifacts,
+            clusters: merged.slice(0, limit),
+          };
+        }
+      }
+    }
 
     const warnings = searchOut.sourceStats
       .filter((s) => s.warning)
@@ -596,6 +629,9 @@ export class ResearchEngine {
     let inspectCandidates: ClusteredResult[] = [];
     let additionalResults: ClusteredResult[] = [];
 
+    const isDeepDivePreferred = (c: ClusteredResult): boolean =>
+      c.primary.kind !== "post" && c.primary.kind !== "video" && c.primary.kind !== "discussion";
+
     if (entities.length >= 2 && searchOut.clusters.length > 0) {
       const remaining = [...searchOut.clusters];
       for (const ent of entities) {
@@ -611,12 +647,17 @@ export class ResearchEngine {
         }
       }
       while (inspectCandidates.length < inspectTop && remaining.length > 0) {
-        inspectCandidates.push(remaining.shift()!);
+        const prefIdx = remaining.findIndex(isDeepDivePreferred);
+        inspectCandidates.push(remaining.splice(prefIdx !== -1 ? prefIdx : 0, 1)[0]!);
       }
       additionalResults = remaining;
     } else {
-      inspectCandidates = [...searchOut.clusters.slice(0, inspectTop)];
-      additionalResults = [...searchOut.clusters.slice(inspectTop)];
+      const remaining = [...searchOut.clusters];
+      while (inspectCandidates.length < inspectTop && remaining.length > 0) {
+        const prefIdx = remaining.findIndex(isDeepDivePreferred);
+        inspectCandidates.push(remaining.splice(prefIdx !== -1 ? prefIdx : 0, 1)[0]!);
+      }
+      additionalResults = remaining;
     }
     for (let i = 0; i < inspectCandidates.length; i++) {
       const cand = inspectCandidates[i]!;

@@ -107,6 +107,63 @@ const STOPWORDS = new Set([
   "your",
   "our",
   "my",
+  // Conversational & meta-question filler that breaks strict AND search APIs
+  "still",
+  "today",
+  "someone",
+  "mentioned",
+  "actually",
+  "genuinely",
+  "already",
+  "there",
+  "here",
+  "real",
+  "main",
+  "existing",
+  "landscape",
+  "approaches",
+  "approach",
+  "bottlenecks",
+  "trade",
+  "offs",
+  "tradeoffs",
+  "tradeoff",
+  "worth",
+  "room",
+  "improve",
+  "helps",
+  "turn",
+  "claim",
+  "reports",
+  "safe",
+  "treat",
+  "blindly",
+  "fresh",
+  "older",
+  "circulating",
+  "again",
+  "thinking",
+  "think",
+  "shared",
+  "against",
+  "relying",
+  "since",
+  "pin",
+  "pinning",
+  "available",
+  "now",
+  "given",
+  "opportunity",
+  "alternative",
+  "add",
+  "value",
+  "useful",
+  "pays",
+  "off",
+  "effort",
+  "fail",
+  "practice",
+  "brand",
 ]);
 
 /**
@@ -362,6 +419,37 @@ export function extractTitleFingerprints(
   return { fullTitleKey, namedPrefixKey, significantTokens, remainderTokens };
 }
 
+const LEXICAL_NOISE_WORDS = new Set([
+  "private",
+  "personal",
+  "another",
+  "developer",
+  "developers",
+  "developer's",
+  "builder",
+  "builders",
+  "mathematician",
+  "mathematicians",
+  "consumer",
+  "hardware",
+  "single",
+  "laptop",
+  "interactive",
+  "informal",
+  "arguments",
+  "past",
+  "across",
+  "sessions",
+  "clients",
+  "desktop",
+  "speed",
+  "up",
+  "today",
+  "existing",
+  "main",
+  "real",
+]);
+
 /**
  * Distills a natural-language research query into tight technical keywords
  * suitable for strict lexical AND search engines (GitHub, arXiv, HN, Bluesky).
@@ -378,7 +466,7 @@ export function toLexicalQuery(raw: string, maxTerms = 5): string {
   const tokens = trimmed
     .replace(/[?!,;()[\]{}"]/g, " ")
     .split(/\s+/)
-    .map((t) => t.replace(/^[-:.]+|[-:.]+$/g, ""))
+    .map((t) => t.replace(/^[-:.`']+|[-:.`']+$/g, ""))
     .filter(Boolean);
 
   if (tokens.length <= 3) {
@@ -389,7 +477,7 @@ export function toLexicalQuery(raw: string, maxTerms = 5): string {
   const kept: string[] = [];
   for (const tok of tokens) {
     const lower = tok.toLowerCase();
-    if (STOPWORDS.has(lower)) continue;
+    if (STOPWORDS.has(lower) || LEXICAL_NOISE_WORDS.has(lower)) continue;
     if (lower.length < 2) continue;
     if (seen.has(lower)) continue;
     seen.add(lower);

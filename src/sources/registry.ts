@@ -69,6 +69,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
   software: [
     "github",
     "packages",
+    "arxiv",
     "blogs",
     "hackernews",
     "youtube",
