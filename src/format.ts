@@ -277,6 +277,19 @@ export function formatRelatedOutput(res: RelatedOutput): string {
   return lines.join("\n");
 }
 
+function formatPublishedAndUpdated(publishedAt?: string, updatedAt?: string): string {
+  const pub = formatDate(publishedAt);
+  const upd = formatDate(updatedAt);
+  if (pub && upd && pub !== upd) {
+    const pubMs = Date.parse(publishedAt!);
+    const updMs = Date.parse(updatedAt!);
+    if (!Number.isNaN(pubMs) && !Number.isNaN(updMs) && Math.abs(updMs - pubMs) > 7 * 86_400_000) {
+      return `pub ${pub} (rev ${upd})`;
+    }
+  }
+  return pub || upd || "";
+}
+
 export function formatPulseOutput(pulse: ResearchPulseOutput): string {
   const lines: string[] = [
     `# Fast Pulse: "${pulse.query}"`,
@@ -295,12 +308,14 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
   lines.push("");
   for (const [i, c] of pulse.clusters.entries()) {
     const m = formatMetrics(mergeMetrics(c));
-    const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
+    const date = formatPublishedAndUpdated(c.primary.publishedAt, c.primary.updatedAt);
     const meta = [c.primary.kind, c.sources.join("+"), date, m || null]
       .filter(Boolean)
       .join(" · ");
+    const snippetLimit = i < 2 ? 1050 : i < 4 ? 420 : 240;
+    const summary = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, snippetLimit);
     lines.push(
-      `${i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${c.primary.summary.slice(0, 180)}`,
+      `${i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${summary}`,
     );
   }
   lines.push(
@@ -357,10 +372,10 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
 
   // Build categorized bird's-eye Landscape Map covering all returned items (beyond just the top 3!)
   const headerText = headerLines.join("\n");
-  const landscapeBudget = Math.floor(budget * 0.38);
+  const landscapeBudget = Math.floor(budget * 0.44);
   let landscapeText = "";
 
-  if (brief.additionalResults.length > 0 && landscapeBudget > 250) {
+  if (allClusters.length > 0 && landscapeBudget > 250) {
     const grouped = new Map<string, ClusteredResult[]>();
     for (const c of allClusters) {
       const cat = landscapeCategory(c);
@@ -369,30 +384,47 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
       grouped.set(cat, list);
     }
     const deepDiveIds = new Set(brief.deepDives.map((d) => d.cluster.primary.id));
-    const lines: string[] = ["\n## Landscape Map (Broader Field Overview)"];
-    let used = lines[0]!.length;
+    const formatEntry = (c: ClusteredResult): string => {
+      const m = formatMetrics(mergeMetrics(c));
+      const date = formatPublishedAndUpdated(c.primary.publishedAt, c.primary.updatedAt);
+      const star = deepDiveIds.has(c.primary.id) ? " *(deep-dived below)*" : "";
+      const meta = [c.sources.join("+"), date, m || null].filter(Boolean).join(" · ");
+      const blurb = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, 130);
+      return `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`;
+    };
+
+    // Round-robin allocate entries across populated categories so every category gets visible slots
+    const populatedCats = LANDSCAPE_BUCKET_ORDER.filter((cat) => (grouped.get(cat)?.length ?? 0) > 0);
+    const chosenByCat = new Map<string, string[]>(populatedCats.map((cat) => [cat, []]));
+    let used = "\n## Landscape Map (Broader Field Overview)".length;
+    for (const cat of populatedCats) {
+      used += `\n### ${cat} (${grouped.get(cat)!.length})`.length + 1;
+    }
+
     let shownCount = 0;
-
-    for (const cat of LANDSCAPE_BUCKET_ORDER) {
-      const items = grouped.get(cat);
-      if (!items || items.length === 0) continue;
-      const catHeader = `\n### ${cat} (${items.length})`;
-      if (used + catHeader.length + 60 > landscapeBudget) break;
-      lines.push(catHeader);
-      used += catHeader.length + 1;
-
-      for (const c of items) {
-        const m = formatMetrics(mergeMetrics(c));
-        const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
-        const star = deepDiveIds.has(c.primary.id) ? " *(deep-dived below)*" : "";
-        const meta = [c.sources.join("+"), date, m || null].filter(Boolean).join(" · ");
-        const blurb = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, 120);
-        const entry = `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`;
-        if (used + entry.length + 45 > landscapeBudget) break;
-        lines.push(entry);
+    let round = 0;
+    while (true) {
+      let addedThisRound = false;
+      for (const cat of populatedCats) {
+        const items = grouped.get(cat)!;
+        if (round >= items.length) continue;
+        const entry = formatEntry(items[round]!);
+        if (used + entry.length + 60 > landscapeBudget) continue;
+        chosenByCat.get(cat)!.push(entry);
         used += entry.length + 1;
         shownCount += 1;
+        addedThisRound = true;
       }
+      if (!addedThisRound) break;
+      round += 1;
+    }
+
+    const lines: string[] = ["\n## Landscape Map (Broader Field Overview)"];
+    for (const cat of populatedCats) {
+      const entries = chosenByCat.get(cat)!;
+      if (entries.length === 0) continue;
+      lines.push(`\n### ${cat} (${grouped.get(cat)!.length})`);
+      lines.push(...entries);
     }
     const omitted = allClusters.length - shownCount;
     if (omitted > 0) {

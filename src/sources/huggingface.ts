@@ -42,6 +42,7 @@ interface HfModelItem {
   author?: string;
   downloads?: number;
   likes?: number;
+  gated?: boolean | string;
   pipeline_tag?: string;
   tags?: string[];
   lastModified?: string;
@@ -197,6 +198,23 @@ export class HuggingFaceAdapter implements SourceAdapter {
       relaxedRaw && relaxedRaw.toLowerCase() !== qLexRaw.toLowerCase()
         ? encodeURIComponent(relaxedRaw)
         : undefined;
+    // Detect exact model/checkpoint identifier tokens (e.g., "Dory2.0-4B", "Qwen4-35B-A3B", "org/model")
+    const modelTokenMatch = query.query
+      .replace(/[`'"?!,;()[\]{}]/g, " ")
+      .split(/\s+/)
+      .find(
+        (t) =>
+          t.length >= 4 &&
+          /[a-z]/i.test(t) &&
+          /\d/.test(t) &&
+          (/[-./]/.test(t) || /[a-z]\d+[bmk]/i.test(t)) &&
+          !/^\d{4}\.\d{4,5}/.test(t) &&
+          !/^v?\d+(?:\.\d+)+$/.test(t),
+      );
+    const qModelToken =
+      modelTokenMatch && modelTokenMatch.toLowerCase() !== qLexRaw.toLowerCase()
+        ? encodeURIComponent(modelTokenMatch)
+        : undefined;
     const perKindLimit = Math.max(3, Math.min(Math.ceil(query.limit / 2), 8));
     const sortParam =
       query.sort === "recent" ? "lastModified" : query.sort === "popular" ? "likes" : "downloads";
@@ -204,38 +222,52 @@ export class HuggingFaceAdapter implements SourceAdapter {
 
     const warnings: string[] = [];
 
-    const [papersRes, modelsRes, datasetsRes, spacesRes, collectionsRes, relaxedModelsRes, relaxedDatasetsRes] =
-      await Promise.allSettled([
-        fetchJson<HfPaperRecord[]>(`https://huggingface.co/api/papers/search?q=${q}`, { headers }),
-        fetchJson<HfModelItem[]>(
-          `https://huggingface.co/api/models?search=${qLex}&sort=${sortParam}&direction=-1&limit=${perKindLimit}`,
-          { headers },
-        ),
-        fetchJson<HfDatasetItem[]>(
-          `https://huggingface.co/api/datasets?search=${qLex}&sort=${sortParam}&direction=-1&limit=${Math.min(perKindLimit, 5)}`,
-          { headers },
-        ),
-        fetchJson<HfSpaceItem[]>(
-          `https://huggingface.co/api/spaces?search=${qLex}&sort=likes&direction=-1&limit=${Math.min(perKindLimit, 4)}`,
-          { headers },
-        ),
-        fetchJson<HfCollectionItem[]>(
-          `https://huggingface.co/api/collections?q=${qLex}&limit=${Math.min(perKindLimit, 4)}`,
-          { headers },
-        ),
-        qRelax
-          ? fetchJson<HfModelItem[]>(
-              `https://huggingface.co/api/models?search=${qRelax}&sort=downloads&direction=-1&limit=4`,
-              { headers },
-            )
-          : Promise.resolve([] as HfModelItem[]),
-        qRelax
-          ? fetchJson<HfDatasetItem[]>(
-              `https://huggingface.co/api/datasets?search=${qRelax}&sort=downloads&direction=-1&limit=4`,
-              { headers },
-            )
-          : Promise.resolve([] as HfDatasetItem[]),
-      ]);
+    const [
+      papersRes,
+      modelsRes,
+      datasetsRes,
+      spacesRes,
+      collectionsRes,
+      relaxedModelsRes,
+      relaxedDatasetsRes,
+      tokenModelsRes,
+    ] = await Promise.allSettled([
+      fetchJson<HfPaperRecord[]>(`https://huggingface.co/api/papers/search?q=${q}`, { headers }),
+      fetchJson<HfModelItem[]>(
+        `https://huggingface.co/api/models?search=${qLex}&sort=${sortParam}&direction=-1&limit=${perKindLimit}&expand[]=gated&expand[]=createdAt&expand[]=lastModified&expand[]=downloads&expand[]=likes&expand[]=pipeline_tag&expand[]=tags&expand[]=author`,
+        { headers },
+      ),
+      fetchJson<HfDatasetItem[]>(
+        `https://huggingface.co/api/datasets?search=${qLex}&sort=${sortParam}&direction=-1&limit=${Math.min(perKindLimit, 5)}`,
+        { headers },
+      ),
+      fetchJson<HfSpaceItem[]>(
+        `https://huggingface.co/api/spaces?search=${qLex}&sort=likes&direction=-1&limit=${Math.min(perKindLimit, 4)}`,
+        { headers },
+      ),
+      fetchJson<HfCollectionItem[]>(
+        `https://huggingface.co/api/collections?q=${qLex}&limit=${Math.min(perKindLimit, 4)}`,
+        { headers },
+      ),
+      qRelax
+        ? fetchJson<HfModelItem[]>(
+            `https://huggingface.co/api/models?search=${qRelax}&sort=downloads&direction=-1&limit=4&expand[]=gated&expand[]=createdAt&expand[]=lastModified&expand[]=downloads&expand[]=likes&expand[]=pipeline_tag&expand[]=tags&expand[]=author`,
+            { headers },
+          )
+        : Promise.resolve([] as HfModelItem[]),
+      qRelax
+        ? fetchJson<HfDatasetItem[]>(
+            `https://huggingface.co/api/datasets?search=${qRelax}&sort=downloads&direction=-1&limit=4`,
+            { headers },
+          )
+        : Promise.resolve([] as HfDatasetItem[]),
+      qModelToken
+        ? fetchJson<HfModelItem[]>(
+            `https://huggingface.co/api/models?search=${qModelToken}&sort=downloads&direction=-1&limit=6&expand[]=gated&expand[]=createdAt&expand[]=lastModified&expand[]=downloads&expand[]=likes&expand[]=pipeline_tag&expand[]=tags&expand[]=author`,
+            { headers },
+          )
+        : Promise.resolve([] as HfModelItem[]),
+    ]);
 
     const artifacts: ResearchArtifact[] = [];
 
@@ -249,17 +281,21 @@ export class HuggingFaceAdapter implements SourceAdapter {
       warnings.push(`papers: ${formatError(papersRes.reason)}`);
     }
 
-    if (modelsRes.status === "fulfilled") {
-      const mergedModels: HfModelItem[] = [...(modelsRes.value ?? [])];
-      if (relaxedModelsRes.status === "fulfilled") {
-        const seenModelIds = new Set(mergedModels.map((m) => m.id.toLowerCase()));
-        for (const m of relaxedModelsRes.value ?? []) {
-          if (!seenModelIds.has(m.id.toLowerCase())) {
-            seenModelIds.add(m.id.toLowerCase());
+    if (modelsRes.status === "fulfilled" || tokenModelsRes.status === "fulfilled") {
+      const mergedModels: HfModelItem[] = [];
+      const seenModelIds = new Set<string>();
+      const pushModels = (list?: HfModelItem[]) => {
+        for (const m of list ?? []) {
+          const key = m.id.toLowerCase();
+          if (!seenModelIds.has(key)) {
+            seenModelIds.add(key);
             mergedModels.push(m);
           }
         }
-      }
+      };
+      if (tokenModelsRes.status === "fulfilled") pushModels(tokenModelsRes.value);
+      if (modelsRes.status === "fulfilled") pushModels(modelsRes.value);
+      if (relaxedModelsRes.status === "fulfilled") pushModels(relaxedModelsRes.value);
       for (const [idx, model] of mergedModels.entries()) {
         const slug = model.id.toLowerCase();
         const canonicalKeys = new Set<string>([`hf:model:${slug}`]);
@@ -280,6 +316,13 @@ export class HuggingFaceAdapter implements SourceAdapter {
             }
           }
         }
+        const gatedLabel =
+          model.gated === false
+            ? "Access: public (ungated)"
+            : model.gated
+              ? `Access: gated (${String(model.gated)})`
+              : null;
+        const createdDate = model.createdAt ? `Created: ${model.createdAt.slice(0, 10)}` : null;
         artifacts.push({
           id: `hf:model:${slug}`,
           kind: "model",
@@ -287,6 +330,8 @@ export class HuggingFaceAdapter implements SourceAdapter {
           title: model.id,
           url: `https://huggingface.co/${model.id}`,
           summary: [
+            gatedLabel,
+            createdDate,
             model.pipeline_tag ? `Task: ${model.pipeline_tag}` : null,
             typeof model.downloads === "number"
               ? `${model.downloads.toLocaleString()} downloads`
@@ -305,7 +350,7 @@ export class HuggingFaceAdapter implements SourceAdapter {
           tags: (model.tags ?? []).filter((t) => !t.startsWith("region:")).slice(0, 8),
           links: dedupeLinks(links),
           canonicalKeys: [...canonicalKeys],
-          sourceRank: idx + 1,
+          sourceRank: idx,
         });
       }
     } else {

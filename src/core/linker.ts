@@ -311,7 +311,7 @@ function diversifyClusters(
         !options.hasQuery || candidate.relevance >= 0.42 || candidate.sources.length >= 2
           ? 1.0
           : 0.72;
-      const decayStep = bucket === "social" ? 0.5 : 0.2;
+      const decayStep = bucket === "social" ? 0.5 : bucket === "video" ? 0.65 : 0.2;
       const adjusted = (candidate.score * qualityMultiplier) / (1 + count * decayStep);
 
       if (adjusted > bestAdjusted) {
@@ -464,13 +464,16 @@ export function clusterAndRankArtifacts(
     const allLinks = dedupeLinks(members.flatMap((m) => m.links));
 
     const bestSourceRank = Math.min(...members.map((m) => m.sourceRank ?? 5));
-    const rankSignal = 1 / (1 + bestSourceRank * 0.3);
-    const relevance = Math.max(
+    const isDirectMatch = bestSourceRank < 0;
+    const rankSignal = 1 / Math.max(0.4, 1 + bestSourceRank * 0.3);
+    const rawRelevance = Math.max(
       ...members.map((m) => computeQueryOverlap(conceptGroups, m, comparisonEntities)),
     );
+    const relevance = isDirectMatch ? Math.max(0.85, rawRelevance) : rawRelevance;
     const engagementSignal = computeEngagementScore(members);
     const recencySignal = computeRecencyScore(members, nowMs);
     const crossSourceBonus = Math.min(2.4, (sources.length - 1) * 1.0);
+    const directBonus = isDirectMatch ? 1.8 : 0;
     const authorityMultiplier = computeSocialAuthorityMultiplier(primary, sources, allLinks);
 
     let score: number;
@@ -480,21 +483,24 @@ export function clusterAndRankArtifacts(
         relevance * 2.5 +
         crossSourceBonus * 1.1 +
         rankSignal * 1.0 +
-        engagementSignal * 0.35;
+        engagementSignal * 0.35 +
+        directBonus;
     } else if (options.sort === "popular") {
       score =
         engagementSignal * 2.2 +
         crossSourceBonus * 1.5 +
         relevance * 2.1 +
         rankSignal * 0.9 +
-        recencySignal * 0.5;
+        recencySignal * 0.5 +
+        directBonus;
     } else {
       score =
         relevance * 3.4 +
         rankSignal * 1.9 +
         crossSourceBonus * 1.45 +
         engagementSignal * 0.75 +
-        recencySignal * 0.7;
+        recencySignal * 0.7 +
+        directBonus;
     }
     score *= authorityMultiplier;
 

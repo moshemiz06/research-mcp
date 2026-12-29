@@ -198,8 +198,10 @@ export interface JudgeCandidateV22 {
   };
   /** Track 2 concrete trade-off verdicts (up to 2). */
   tradeOffVerdicts?: Array<{
-    valid: boolean;
+    valid?: boolean;
+    tradeOff?: string;
     supportedByUrls?: string[];
+    rationale?: string;
   }>;
   /** Track 2 open-gap verdicts: [distinguishesSolvedVsUnmet, proposesConcreteValidationStep]. */
   gapVerdicts?: [boolean, boolean];
@@ -944,6 +946,187 @@ function licenseMatches(claimed: string, actual: string): boolean {
   return false;
 }
 
+async function fetchArxivAbsHtmlFallback(
+  url: string,
+  arxivId: string,
+  canonicalId: string,
+  fetchImpl: typeof fetch,
+  retrievedAt: string,
+): Promise<ResolvedArtifact | undefined> {
+  try {
+    const res = await fetchImpl(`https://arxiv.org/abs/${encodeURIComponent(arxivId)}`, {
+      headers: { "user-agent": "Mozilla/5.0 research-mcp-eval/0.2" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      return {
+        inputUrl: url,
+        finalUrl: `https://arxiv.org/abs/${arxivId}`,
+        canonicalId,
+        sourceType: "arxiv",
+        status: classifyHttpFailure(res.status),
+        httpStatus: res.status,
+        retrievedAt,
+      };
+    }
+    const html = await res.text();
+    const title = html
+      .match(/<meta\s+name="citation_title"\s+content="([^"]+)"/i)?.[1]
+      ?.replace(/\s+/g, " ")
+      .trim();
+    if (!title) return undefined;
+    const absRaw =
+      html.match(/<blockquote\s+class="abstract[^"]*"[^>]*>([\s\S]*?)<\/blockquote>/i)?.[1] ?? "";
+    const summary = absRaw
+      .replace(/<span[^>]*class="descriptor"[^>]*>[\s\S]*?<\/span>/gi, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const dateline = html.match(/<div\s+class="dateline"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? "";
+    const subMatch = dateline.match(/Submitted on\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+    const citationDate = html.match(/<meta\s+name="citation_date"\s+content="([^"]+)"/i)?.[1];
+    const ts = Date.parse(subMatch?.[1] ?? citationDate ?? "");
+    const firstPublishedAt = Number.isNaN(ts) ? undefined : new Date(ts).toISOString();
+    const excerpt = `${title}\n${summary}`.slice(0, 1600);
+    return {
+      inputUrl: url,
+      finalUrl: `https://arxiv.org/abs/${arxivId}`,
+      canonicalId,
+      sourceType: "arxiv",
+      status: "valid",
+      httpStatus: 200,
+      title,
+      firstPublishedAt,
+      excerpt,
+      contentHash: sha256Short(excerpt),
+      retrievedAt,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveArxivBatch(
+  arxivUrls: string[],
+  cache?: EvidenceCache,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Map<string, ResolvedArtifact>> {
+  const results = new Map<string, ResolvedArtifact>();
+  const toFetch: Array<{ url: string; arxivId: string; canonicalId: string }> = [];
+  for (const url of arxivUrls) {
+    const cached = cache?.get(url);
+    if (cached && cached.status !== "blocked") {
+      results.set(url, cached);
+      continue;
+    }
+    const { canonicalId } = canonicalizeUrlToId(url);
+    toFetch.push({ url, arxivId: canonicalId.slice("arxiv:".length), canonicalId });
+  }
+  if (toFetch.length === 0) return results;
+
+  const uniqueIds = [...new Set(toFetch.map((x) => x.arxivId))];
+  const retrievedAt = new Date().toISOString();
+
+  for (let i = 0; i < uniqueIds.length; i += 20) {
+    const chunk = uniqueIds.slice(i, i + 20);
+    let res: Response | undefined;
+    try {
+      res = await fetchImpl(
+        `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(chunk.join(","))}`,
+        {
+          headers: { "user-agent": "research-mcp-eval/0.2" },
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+    } catch {
+      res = undefined;
+    }
+
+    const byId = new Map<string, { title: string; published?: string; summary?: string }>();
+    if (res && res.ok) {
+      const xml = await res.text();
+      const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = entryRegex.exec(xml)) !== null) {
+        const entry = m[1]!;
+        const idRaw = entry.match(/<id>([\s\S]*?)<\/id>/i)?.[1]?.trim() ?? "";
+        const normId = normalizeArxivId(idRaw);
+        const title = entry.match(/<title>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, " ").trim();
+        const published = entry.match(/<published>([\s\S]*?)<\/published>/i)?.[1]?.trim();
+        const summary = entry.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1]?.replace(/\s+/g, " ").trim();
+        if (normId && title && !/^Error$/i.test(title)) {
+          byId.set(normId, { title, published, summary });
+        }
+      }
+    }
+
+    const chunkItems = toFetch.filter((x) => chunk.includes(x.arxivId));
+    // If export.arxiv.org rate-limited (429) or failed, fall back cleanly to arxiv.org/abs/<id> HTML
+    const htmlFallbacks = new Map<string, ResolvedArtifact>();
+    if (!res || !res.ok) {
+      for (let j = 0; j < chunkItems.length; j += 6) {
+        const sub = chunkItems.slice(j, j + 6);
+        const settled = await Promise.all(
+          sub.map((item) =>
+            fetchArxivAbsHtmlFallback(item.url, item.arxivId, item.canonicalId, fetchImpl, retrievedAt),
+          ),
+        );
+        for (let k = 0; k < sub.length; k++) {
+          if (settled[k]) htmlFallbacks.set(sub[k]!.url, settled[k]!);
+        }
+      }
+    }
+
+    for (const item of chunkItems) {
+      const hit = byId.get(item.arxivId);
+      const htmlHit = htmlFallbacks.get(item.url);
+      let artifact: ResolvedArtifact;
+      if (hit) {
+        const excerpt = `${hit.title}\n${hit.summary ?? ""}`.slice(0, 1600);
+        artifact = {
+          inputUrl: item.url,
+          finalUrl: `https://arxiv.org/abs/${item.arxivId}`,
+          canonicalId: item.canonicalId,
+          sourceType: "arxiv",
+          status: "valid",
+          httpStatus: 200,
+          title: hit.title,
+          firstPublishedAt: hit.published,
+          excerpt,
+          contentHash: sha256Short(excerpt),
+          retrievedAt,
+        };
+      } else if (htmlHit) {
+        artifact = htmlHit;
+      } else if (res && res.ok) {
+        artifact = {
+          inputUrl: item.url,
+          finalUrl: item.url,
+          canonicalId: item.canonicalId,
+          sourceType: "arxiv",
+          status: "missing",
+          httpStatus: 404,
+          note: "arXiv API returned no entry for this ID.",
+          retrievedAt,
+        };
+      } else {
+        artifact = {
+          inputUrl: item.url,
+          finalUrl: item.url,
+          canonicalId: item.canonicalId,
+          sourceType: "arxiv",
+          status: res ? classifyHttpFailure(res.status) : "timeout",
+          httpStatus: res?.status,
+          retrievedAt,
+        };
+      }
+      if (artifact.status !== "blocked") cache?.set(item.url, artifact);
+      results.set(item.url, artifact);
+    }
+  }
+  return results;
+}
+
 export async function verifyAnswer(
   markdown: string,
   answerKey: EvalTaskAnswerKey,
@@ -960,8 +1143,17 @@ export async function verifyAnswer(
   const urls = extractUrls(markdown);
   const resolvedMap = new Map<string, ResolvedArtifact>();
 
-  for (let i = 0; i < urls.length; i += 8) {
-    const batch = urls.slice(i, i + 8);
+  const uncachedArxivUrls = urls.filter(
+    (u) => !options.preResolved?.[u] && canonicalizeUrlToId(u).sourceType === "arxiv",
+  );
+  if (uncachedArxivUrls.length > 0) {
+    const arxivBatch = await resolveArxivBatch(uncachedArxivUrls, options.cache, options.fetchImpl);
+    for (const [k, v] of arxivBatch.entries()) resolvedMap.set(k, v);
+  }
+
+  const remainingUrls = urls.filter((u) => !resolvedMap.has(u));
+  for (let i = 0; i < remainingUrls.length; i += 8) {
+    const batch = remainingUrls.slice(i, i + 8);
     const settled = await Promise.all(
       batch.map((u) =>
         options.preResolved?.[u]
@@ -1453,7 +1645,10 @@ export function computeLandscapeScore(params: {
   const tradeOffs = (judge.tradeOffVerdicts ?? []).slice(0, 2);
   let validTradeOffs = 0;
   for (const t of tradeOffs) {
-    let ok = Boolean(t.valid);
+    let ok =
+      t.valid !== undefined
+        ? Boolean(t.valid)
+        : Boolean(t.tradeOff && (t.supportedByUrls?.length ?? 0) > 0);
     if (t.supportedByUrls && t.supportedByUrls.length > 0) {
       let anyValid = false;
       for (const u of t.supportedByUrls) {

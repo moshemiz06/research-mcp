@@ -750,4 +750,129 @@ describe("regression suite from code review", () => {
     expect(briefText).toContain("### Open-Source Code & Packages");
     expect(briefText).toContain("### Talks, Videos & Community Discussions");
   });
+
+  it("shows both original publication and revision dates in pulse and preserves top-3 abstract details", () => {
+    const longAbstract =
+      "A".repeat(260) + " raises KVzip accuracy at 20% memory from 80.4% to 89.2% with 10% extra one-time compute.";
+    const pulseText = formatPulseOutput({
+      query: "EngiAgent HAPC",
+      resolvedDomain: "ai",
+      sourcesQueried: ["arxiv"],
+      durationMs: 420,
+      warnings: [],
+      clusters: [
+        {
+          primary: {
+            id: "arxiv:2605.02289",
+            kind: "paper",
+            source: "arxiv",
+            title: "EngiAgent: Multi-Agent Engineering",
+            url: "https://arxiv.org/abs/2605.02289",
+            summary: longAbstract,
+            authors: ["Author"],
+            publishedAt: "2026-05-04T07:26:12Z",
+            updatedAt: "2026-12-27T12:42:26Z",
+            metrics: {},
+            tags: [],
+            links: [],
+            canonicalKeys: ["arxiv:2605.02289"],
+          },
+          corroborations: [],
+          sources: ["arxiv"],
+          canonicalKeys: ["arxiv:2605.02289"],
+          allLinks: [],
+          relevance: 0.95,
+          score: 9,
+        },
+      ],
+    });
+    expect(pulseText).toContain("pub 2026-05-04 (rev 2026-12-27)");
+    expect(pulseText).toContain("80.4% to 89.2%");
+    expect(pulseText).toContain("10% extra one-time compute");
+  });
+
+  it("allocates Landscape Map entries round-robin across populated categories instead of starving later buckets", () => {
+    const makePaper = (i: number) => ({
+      primary: {
+        id: `arxiv:2612.000${i}`,
+        kind: "paper" as const,
+        source: "arxiv" as const,
+        title: `Long Research Paper Title Number ${i} On Distributed Sync`,
+        url: `https://arxiv.org/abs/2612.000${i}`,
+        summary: "Detailed abstract text describing distributed synchronization architecture and empirical benchmarks.",
+        authors: [],
+        metrics: {},
+        tags: [],
+        links: [],
+        canonicalKeys: [`arxiv:2612.000${i}`],
+      },
+      corroborations: [],
+      sources: ["arxiv" as const],
+      canonicalKeys: [`arxiv:2612.000${i}`],
+      allLinks: [],
+      relevance: 0.9,
+      score: 7,
+    });
+    const repo = {
+      primary: {
+        id: "github:loro-dev/loro",
+        kind: "repo" as const,
+        source: "github" as const,
+        title: "loro-dev/loro",
+        url: "https://github.com/loro-dev/loro",
+        summary: "Rust CRDT library with WASM bindings.",
+        authors: [],
+        metrics: { stars: 7000 },
+        tags: [],
+        links: [],
+        canonicalKeys: ["github:loro-dev/loro"],
+      },
+      corroborations: [],
+      sources: ["github" as const],
+      canonicalKeys: ["github:loro-dev/loro"],
+      allLinks: [],
+      relevance: 0.9,
+      score: 8,
+    };
+    const video = {
+      primary: {
+        id: "youtube:abc12345678",
+        kind: "video" as const,
+        source: "youtube" as const,
+        title: "Local-First Sync Trade-offs Talk",
+        url: "https://www.youtube.com/watch?v=abc12345678",
+        summary: "Production lessons from shipping CRDT sync.",
+        authors: [],
+        metrics: {},
+        tags: [],
+        links: [],
+        canonicalKeys: ["youtube:abc12345678"],
+      },
+      corroborations: [],
+      sources: ["youtube" as const],
+      canonicalKeys: ["youtube:abc12345678"],
+      allLinks: [],
+      relevance: 0.85,
+      score: 6,
+    };
+    const rendered = formatBriefOutput({
+      query: "local first sync",
+      resolvedDomain: "software",
+      sourcesQueried: ["arxiv", "github", "youtube"],
+      totalArtifacts: 17,
+      maxChars: 3600,
+      warnings: [],
+      deepDives: [{ cluster: makePaper(1) }],
+      additionalResults: [
+        ...Array.from({ length: 14 }, (_, idx) => makePaper(idx + 2)),
+        repo,
+        video,
+      ],
+    });
+    expect(rendered).toContain("### Papers & Preprints (15)");
+    expect(rendered).toContain("### Open-Source Code & Packages (1)");
+    expect(rendered).toContain("github:loro-dev/loro");
+    expect(rendered).toContain("### Talks, Videos & Community Discussions (1)");
+    expect(rendered).toContain("youtube:abc12345678");
+  });
 });

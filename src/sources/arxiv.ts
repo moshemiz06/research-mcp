@@ -98,7 +98,7 @@ export function parseArxivFeed(xml: string): ResearchArtifact[] {
       source: "arxiv",
       title,
       url: `https://arxiv.org/abs/${arxivId}`,
-      summary: truncateText(summary, 650),
+      summary: truncateText(summary, 1100),
       authors,
       publishedAt: entry.published,
       updatedAt: entry.updated,
@@ -116,13 +116,21 @@ export function parseArxivFeed(xml: string): ResearchArtifact[] {
   return artifacts;
 }
 
+function extractExplicitArxivIds(text: string): string[] {
+  const matches = text.match(/\b\d{4}\.\d{4,5}(?:v\d+)?\b/g) ?? [];
+  return [...new Set(matches.map((m) => m.replace(/v\d+$/i, "")))].slice(0, 5);
+}
+
 function buildArxivSearchQuery(queryText: string, query: SearchQuery): string {
-  const cleaned = toLexicalQuery(queryText, 5).replace(/[()"]/g, " ");
+  const cleaned = toLexicalQuery(queryText, 4).replace(/[()"]/g, " ");
   const terms = cleaned
     .split(/\s+/)
-    .filter((t) => t.length > 0)
-    .slice(0, 6);
-  const expr = terms.length > 1 ? terms.map((t) => `all:${t}`).join(" AND ") : `all:${cleaned || queryText.trim()}`;
+    .filter((t) => t.length > 0 && !/^\d{4}\.\d{4,5}(?:v\d+)?$/i.test(t) && !/^arxiv$/i.test(t))
+    .slice(0, 4);
+  const expr =
+    terms.length > 1
+      ? terms.map((t) => `all:${t}`).join(" AND ")
+      : `all:${terms[0] || cleaned || queryText.trim()}`;
 
   const filters: string[] = [`(${expr})`];
   if (query.filters?.arxivCategory) {
@@ -131,6 +139,77 @@ function buildArxivSearchQuery(queryText: string, query: SearchQuery): string {
     filters.push("(cat:math.* OR cat:stat.*)");
   }
   return filters.join(" AND ");
+}
+
+async function fetchArxivAbsFallback(arxivId: string): Promise<ResearchArtifact | undefined> {
+  try {
+    const html = await fetchText(`https://arxiv.org/abs/${encodeURIComponent(arxivId)}`, {
+      headers: { accept: "text/html" },
+      timeoutMs: 8_000,
+    });
+    const title = html
+      .match(/<meta\s+name="citation_title"\s+content="([^"]+)"/i)?.[1]
+      ?.replace(/\s+/g, " ")
+      .trim();
+    if (!title) return undefined;
+
+    const absRaw = html.match(/<blockquote\s+class="abstract[^"]*"[^>]*>([\s\S]*?)<\/blockquote>/i)?.[1] ?? "";
+    const summary = absRaw
+      .replace(/<span[^>]*class="descriptor"[^>]*>[\s\S]*?<\/span>/gi, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const dateline = html.match(/<div\s+class="dateline"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? "";
+    const subMatch = dateline.match(/Submitted on\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+    const revMatch = dateline.match(/last revised\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+    const citationDate = html.match(/<meta\s+name="citation_date"\s+content="([^"]+)"/i)?.[1];
+    const toIso = (raw?: string): string | undefined => {
+      if (!raw) return undefined;
+      const ts = Date.parse(raw);
+      return Number.isNaN(ts) ? undefined : new Date(ts).toISOString();
+    };
+    const publishedAt = toIso(subMatch?.[1]) ?? toIso(citationDate);
+    const updatedAt = toIso(revMatch?.[1]) ?? publishedAt;
+
+    const authors = [...html.matchAll(/<meta\s+name="citation_author"\s+content="([^"]+)"/gi)]
+      .map((m) => m[1]!.trim())
+      .slice(0, 10);
+
+    const canonicalKeys = new Set<string>([`arxiv:${arxivId}`]);
+    const links: ArtifactLink[] = [
+      { type: "arxiv", url: `https://arxiv.org/abs/${arxivId}`, canonicalKey: `arxiv:${arxivId}` },
+      { type: "pdf", url: `https://arxiv.org/pdf/${arxivId}.pdf`, canonicalKey: `arxiv:${arxivId}` },
+    ];
+    const extracted = extractLinksAndKeysFromText(summary);
+    links.push(...extracted.links);
+    for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
+
+    return {
+      id: `arxiv:${arxivId}`,
+      kind: "paper",
+      source: "arxiv",
+      title,
+      url: `https://arxiv.org/abs/${arxivId}`,
+      summary: truncateText(
+        [dateline.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(), summary]
+          .filter(Boolean)
+          .join(" — "),
+        1100,
+      ),
+      authors,
+      publishedAt,
+      updatedAt,
+      metrics: {},
+      tags: [],
+      links: dedupeLinks(links),
+      canonicalKeys: [...canonicalKeys],
+      sourceRank: -1,
+      meta: { arxivId },
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export class ArxivAdapter implements SourceAdapter {
@@ -155,18 +234,44 @@ export class ArxivAdapter implements SourceAdapter {
   async search(query: SearchQuery): Promise<SourceSearchResult> {
     const started = Date.now();
     try {
-      const fetchFeed = async (text: string): Promise<ResearchArtifact[]> => {
+      const explicitIds = extractExplicitArxivIds(query.query);
+      if (explicitIds.length > 0) {
+        let directHits: ResearchArtifact[] = [];
+        try {
+          const url = `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(explicitIds.join(","))}`;
+          const xml = await fetchText(url, {
+            headers: { accept: "application/atom+xml, application/xml" },
+            timeoutMs: 8_000,
+          });
+          directHits = parseArxivFeed(xml).map((a) => ({ ...a, sourceRank: -1 }));
+        } catch {
+          // Fall back cleanly to arxiv.org/abs/<id> HTML metadata when export API rate-limits (429)
+          const fallback = await Promise.all(explicitIds.map((id) => fetchArxivAbsFallback(id)));
+          directHits = fallback.filter((a): a is ResearchArtifact => Boolean(a));
+        }
+        return {
+          source: this.id,
+          artifacts: directHits,
+          durationMs: Date.now() - started,
+        };
+      }
+
+      const fetchFeed = async (
+        text: string,
+        sortBy: "relevance" | "submittedDate" = query.sort === "recent" ? "submittedDate" : "relevance",
+        maxResults = Math.min(Math.max(query.limit, 1), 20),
+      ): Promise<ResearchArtifact[]> => {
         const params = new URLSearchParams({
           search_query: buildArxivSearchQuery(text, query),
           start: "0",
-          max_results: String(Math.min(Math.max(query.limit, 1), 20)),
-          sortBy: query.sort === "recent" ? "submittedDate" : "relevance",
+          max_results: String(maxResults),
+          sortBy,
           sortOrder: "descending",
         });
         const url = `https://export.arxiv.org/api/query?${params.toString()}`;
         const xml = await fetchText(url, {
           headers: { accept: "application/atom+xml, application/xml" },
-          timeoutMs: 15_000,
+          timeoutMs: 12_000,
         });
         return parseArxivFeed(xml);
       };
