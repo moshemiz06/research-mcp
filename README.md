@@ -2,7 +2,7 @@
 
 # Research CLI & MCP (`research` / `research-mcp`)
 
-Live technical and scientific research for AI agents, searching primary sources directly instead of guessing from stale training data. Ships with **two thin frontends**:
+Stateless, live technical and scientific research for AI agents, searching primary sources directly instead of guessing from stale training data. Ships with **two thin frontends**:
 
 1. **`research` CLI + [skill/SKILL.md](skill/SKILL.md)** — lightweight shell interface for coding agents with almost zero idle token overhead.
 2. **`research-mcp`** — thin stdio MCP server for non-shell chat clients or single-block MCP setups.
