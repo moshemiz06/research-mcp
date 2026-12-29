@@ -47,6 +47,7 @@ export interface ResearchSearchOutput {
   totalArtifacts: number;
   clusters: ClusteredResult[];
   savedBookmarks?: BookmarkMatch[];
+  cacheHit?: boolean;
 }
 
 export interface ResearchPulseOutput {
@@ -56,6 +57,8 @@ export interface ResearchPulseOutput {
   durationMs: number;
   clusters: ClusteredResult[];
   warnings: string[];
+  sourceStats?: ResearchSearchOutput["sourceStats"];
+  cacheHit?: boolean;
 }
 
 export interface ResearchBriefOutput {
@@ -72,6 +75,8 @@ export interface ResearchBriefOutput {
   additionalResults: ClusteredResult[];
   savedBookmarks?: BookmarkMatch[];
   warnings: string[];
+  sourceStats?: ResearchSearchOutput["sourceStats"];
+  cacheHit?: boolean;
 }
 
 export interface TrendingOutput {
@@ -219,7 +224,7 @@ export class ResearchEngine {
     const loadSearch = async (): Promise<ResearchSearchOutput> => {
       if (!noCache) {
         const diskHit = await this.diskSearchCache.get(cacheKey);
-        if (diskHit) return diskHit;
+        if (diskHit) return { ...diskHit, cacheHit: true };
       }
 
       const { resolvedDomain, selected, skippedUnconfigured } =
@@ -313,9 +318,20 @@ export class ResearchEngine {
       return out;
     };
 
+    let memCacheHit = false;
     const baseResult = noCache
       ? await loadSearch()
-      : await this.searchCache.getOrSet(cacheKey, loadSearch);
+      : await (async () => {
+          const hit = this.searchCache.get(cacheKey);
+          if (hit) {
+            memCacheHit = true;
+            return { ...hit, cacheHit: true };
+          }
+          return this.searchCache.getOrSet(cacheKey, loadSearch);
+        })();
+    if (memCacheHit && !baseResult.cacheHit) {
+      baseResult.cacheHit = true;
+    }
 
     if (!includeSaved) {
       return baseResult;
@@ -540,6 +556,8 @@ export class ResearchEngine {
       warnings: searchOut.sourceStats
         .filter((s) => s.warning)
         .map((s) => `${s.source}: ${s.warning}`),
+      sourceStats: searchOut.sourceStats,
+      cacheHit: searchOut.cacheHit,
     };
   }
 
@@ -749,6 +767,8 @@ export class ResearchEngine {
         ? { savedBookmarks: searchOut.savedBookmarks }
         : {}),
       warnings,
+      sourceStats: searchOut.sourceStats,
+      cacheHit: searchOut.cacheHit,
     };
   }
 
