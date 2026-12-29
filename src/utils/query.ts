@@ -403,6 +403,173 @@ export function toLexicalQuery(raw: string, maxTerms = 5): string {
   return kept.slice(0, maxTerms).join(" ");
 }
 
+const NON_ENTITY_CAPITALIZED = new Set([
+  "ai",
+  "ml",
+  "dl",
+  "rl",
+  "nlp",
+  "llm",
+  "llms",
+  "vlm",
+  "vlms",
+  "mcp",
+  "api",
+  "apis",
+  "sdk",
+  "cli",
+  "gui",
+  "sql",
+  "nosql",
+  "crdt",
+  "crdts",
+  "rna",
+  "dna",
+  "gpu",
+  "gpus",
+  "cpu",
+  "cpus",
+  "tpu",
+  "wasm",
+  "http",
+  "grpc",
+  "json",
+  "yaml",
+  "html",
+  "css",
+  "rust",
+  "python",
+  "typescript",
+  "javascript",
+  "golang",
+  "java",
+  "kotlin",
+  "swift",
+  "ruby",
+  "scala",
+  "elixir",
+  "haskell",
+  "ocaml",
+  "zig",
+  "cpp",
+  "linux",
+  "macos",
+  "windows",
+  "android",
+  "ios",
+  "web",
+  "cloud",
+  "edge",
+  "local",
+  "open",
+  "source",
+  "best",
+  "top",
+  "new",
+  "recent",
+  "latest",
+  "modern",
+  "fast",
+  "fast",
+  "real",
+  "production",
+  "embedded",
+  "distributed",
+  "collaborative",
+  "quantum",
+  "error",
+  "correction",
+  "surface",
+  "codes",
+  "automated",
+  "theorem",
+  "proving",
+  "single",
+  "cell",
+  "foundation",
+  "models",
+  "speculative",
+  "decoding",
+  "agent",
+  "agents",
+  "harness",
+  "harnesses",
+  "benchmark",
+  "benchmarks",
+  "dataset",
+  "datasets",
+  "paper",
+  "papers",
+  "repo",
+  "repos",
+  "library",
+  "libraries",
+  "framework",
+  "frameworks",
+  "extension",
+  "extensions",
+  "vector",
+  "sync",
+  "sqlite",
+  "postgres",
+  "postgresql",
+  "mysql",
+  "redis",
+]);
+
+export interface ExtractedEntity {
+  raw: string;
+  normalized: string;
+  /** True for unambiguous technical identifiers (camelCase/mixedCase or punctuated like `libSQL`, `DuckDB`, `vLLM`, `sqlite-vec`, `llama.cpp`). */
+  distinctive: boolean;
+}
+
+/**
+ * Extracts named project/library/tool entities when a query compares multiple
+ * distinct projects (e.g., "embedded SQLite libSQL Turso DuckDB vector sync",
+ * "Yjs Automerge Loro CRDT", "vLLM SGLang TensorRT-LLM").
+ */
+export function extractComparisonEntities(query: string): ExtractedEntity[] {
+  const rawTokens = query
+    .replace(/[?!,;()[\]{}"/]/g, " ")
+    .split(/\s+/)
+    .map((t) => t.replace(/^[:.]+|[:.]+$/g, ""))
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const entities: ExtractedEntity[] = [];
+
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i]!;
+    const lower = tok.toLowerCase();
+    if (tok.length < 3 || STOPWORDS.has(lower) || NON_ENTITY_CAPITALIZED.has(lower)) {
+      continue;
+    }
+
+    const isMixedCase = /[a-z][A-Z]|[A-Z]{2,}[a-z]/.test(tok);
+    const isPunctuatedTool =
+      /^[A-Za-z][A-Za-z0-9]*[-.][A-Za-z0-9]+$/.test(tok) &&
+      !/^(?:open-source|local-first|in-context|fine-tuning|multi-agent|single-cell|real-world|real-time|end-to-end|sub-agents?|state-of-the-art|open-weights?|self-improvement)$/i.test(
+        tok,
+      );
+    const isTitleCaseProper = /^[A-Z][a-z]{2,}[0-9]*$/.test(tok) && i > 0;
+
+    if (!isMixedCase && !isPunctuatedTool && !isTitleCaseProper) {
+      continue;
+    }
+
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    entities.push({
+      raw: tok,
+      normalized: lower,
+      distinctive: isMixedCase || isPunctuatedTool,
+    });
+  }
+
+  return entities;
+}
+
 /**
  * Produces a broader fallback query (top 2-3 highest-signal terms)
  * when a strict lexical search returns too few results.

@@ -17,7 +17,7 @@ import {
   recencyToCutoffDate,
   toIsoDate,
 } from "../utils/identifiers.js";
-import { relaxLexicalQuery, toLexicalQuery } from "../utils/query.js";
+import { extractComparisonEntities, relaxLexicalQuery, toLexicalQuery } from "../utils/query.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -153,43 +153,72 @@ export class GitHubAdapter implements SourceAdapter {
       const lexical = toLexicalQuery(query.query, 5) || query.query.trim();
       const lexicalTerms = lexical.split(/\s+/).filter(Boolean);
       const relaxed = relaxLexicalQuery(query.query);
+      const comparisonEntities = extractComparisonEntities(query.query);
 
-      // For multi-word queries (>= 3 terms), run a parallel star-sorted flagship query alongside
-      // the exact lexical query (+0ms latency) so established libraries (e.g., yjs/automerge/loro,
-      // scGPT) surface alongside exact niche repos even on a single-call `research brief`.
-      const runParallelFlagship =
-        Boolean(relaxed && relaxed !== lexical && lexicalTerms.length >= 3 && query.sort !== "recent");
+      // When a query compares >= 2 named projects/tools (e.g., "libSQL Turso DuckDB",
+      // "Yjs Automerge Loro", "vLLM SGLang TensorRT-LLM"), GitHub's strict lexical AND
+      // misses every single flagship repo. Run a parallel OR `in:name` star-sorted query
+      // alongside the exact query (+0ms latency). Otherwise, for >= 3-term queries, run
+      // our relaxed star-sorted flagship query.
+      const comparisonQuery =
+        comparisonEntities.length >= 2 && query.sort !== "recent"
+          ? `${comparisonEntities
+              .slice(0, 4)
+              .map((e) => e.raw)
+              .join(" OR ")} in:name`
+          : undefined;
+
+      const parallelFlagshipQuery =
+        comparisonQuery ??
+        (relaxed && relaxed !== lexical && lexicalTerms.length >= 3 && query.sort !== "recent"
+          ? relaxed
+          : undefined);
+
+      const runParallelFlagship = Boolean(parallelFlagshipQuery);
 
       const [primaryItems, flagshipItems] = runParallelFlagship
         ? await Promise.all([
             runQuery(lexical),
-            runQuery(relaxed!, "stars", Math.min(6, Math.max(query.limit, 4))).catch(
-              () => [] as GithubRepoItem[],
-            ),
+            runQuery(
+              parallelFlagshipQuery!,
+              "stars",
+              Math.min(comparisonQuery ? 8 : 6, Math.max(query.limit, 6)),
+            ).catch(() => [] as GithubRepoItem[]),
           ])
         : [await runQuery(lexical), [] as GithubRepoItem[]];
 
-      const items: GithubRepoItem[] = [...primaryItems];
-      const seen = new Set(items.map((r) => r.full_name.toLowerCase()));
-      for (const repo of flagshipItems) {
-        if (!seen.has(repo.full_name.toLowerCase())) {
-          seen.add(repo.full_name.toLowerCase());
-          items.push(repo);
+      const rankedItems: Array<{ repo: GithubRepoItem; rank: number }> = [];
+      const seen = new Set<string>();
+      primaryItems.forEach((repo, i) => {
+        const key = repo.full_name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          rankedItems.push({ repo, rank: i });
         }
-      }
+      });
+      flagshipItems.forEach((repo, i) => {
+        const key = repo.full_name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          // Give parallel flagship matches their own rank (+1 offset) rather than
+          // penalizing them behind every exact-match niche repo.
+          rankedItems.push({ repo, rank: i + 1 });
+        }
+      });
 
       // Sequential recall fallback only if we didn't already run the parallel relaxed query
-      if (!runParallelFlagship && items.length < 3 && relaxed && relaxed !== lexical) {
+      if (!runParallelFlagship && rankedItems.length < 3 && relaxed && relaxed !== lexical) {
         const extra = await runQuery(relaxed).catch(() => [] as GithubRepoItem[]);
-        for (const repo of extra) {
-          if (!seen.has(repo.full_name.toLowerCase())) {
-            seen.add(repo.full_name.toLowerCase());
-            items.push(repo);
+        extra.forEach((repo, i) => {
+          const key = repo.full_name.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            rankedItems.push({ repo, rank: rankedItems.length + i });
           }
-        }
+        });
       }
 
-      const artifacts: ResearchArtifact[] = items.map((repo, idx) => {
+      const artifacts: ResearchArtifact[] = rankedItems.map(({ repo, rank }) => {
         const slug = normalizeGithubRepo(repo.full_name) ?? repo.full_name.toLowerCase();
         const canonicalKeys = new Set<string>([`github:${slug}`]);
         const links: ArtifactLink[] = [
@@ -233,7 +262,7 @@ export class GitHubAdapter implements SourceAdapter {
           tags,
           links: dedupeLinks(links),
           canonicalKeys: [...canonicalKeys],
-          sourceRank: idx,
+          sourceRank: rank,
           meta: {
             language: repo.language,
             license: repo.license?.spdx_id ?? repo.license?.name ?? undefined,

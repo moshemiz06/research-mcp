@@ -363,12 +363,27 @@ export class ResearchEngine {
       .filter((s) => s.warning)
       .map((s) => `${s.source}: ${s.warning}`);
 
-    // Kind-diverse auto-inspection: keep #1 and #2 intact, and if all selected deep dives have the
-    // exact same kind (e.g., 3 papers, 0 repos/models), promote the top high-relevance cluster of a
-    // complementary primary kind (repo/paper/model/dataset) into the last deep-dive slot so one
-    // `brief` call returns both literature and actionable code/data.
+    // Auto-inspection selection:
+    // 1. Don't spend a deep-dive inspection slot on a bare social `post` (whose full text
+    //    is already in `summary`) when a relevant primary artifact (repo/paper/model/dataset/
+    //    package/discussion) is available right below it.
+    // 2. Keep kind diversity: if all deep dives share one kind (e.g. 3 papers, 0 repos),
+    //    promote the top relevant complementary primary artifact into the last slot.
     const inspectCandidates = [...searchOut.clusters.slice(0, inspectTop)];
     const additionalResults = [...searchOut.clusters.slice(inspectTop)];
+    for (let i = 0; i < inspectCandidates.length; i++) {
+      const cand = inspectCandidates[i]!;
+      if (cand.primary.kind !== "post" || cand.primary.source === "x") continue;
+      const replacementIdx = additionalResults.findIndex(
+        (c) =>
+          c.primary.kind !== "post" && (c.relevance >= 0.35 || c.sources.length >= 2),
+      );
+      if (replacementIdx !== -1) {
+        const [promoted] = additionalResults.splice(replacementIdx, 1);
+        inspectCandidates[i] = promoted!;
+        additionalResults.unshift(cand);
+      }
+    }
     if (inspectTop >= 2 && inspectCandidates.length === inspectTop && additionalResults.length > 0) {
       const uniqueKinds = new Set(inspectCandidates.map((c) => c.primary.kind));
       if (uniqueKinds.size === 1) {

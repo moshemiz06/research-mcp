@@ -16,6 +16,7 @@ import {
   normalizeArxivId,
   normalizeGithubRepo,
 } from "../src/utils/identifiers.js";
+import { extractComparisonEntities } from "../src/utils/query.js";
 
 describe("regression suite from code review", () => {
   it("unwraps Ardia CLI 0.2.x {success,data:{value,logs},error} envelopes and throws on failure", () => {
@@ -305,5 +306,74 @@ describe("regression suite from code review", () => {
     await expect(runCli(["watch", "add", "test", "--domain", "notadomain"])).rejects.toThrow(
       'Invalid --domain "notadomain"',
     );
+  });
+
+  it("extracts comparison entities, preserves flagship repos under multi-entity queries, and dampens 0-like social posts", () => {
+    const ents = extractComparisonEntities("embedded SQLite libSQL Turso DuckDB vector sync");
+    expect(ents.map((e) => e.raw)).toEqual(["libSQL", "Turso", "DuckDB"]);
+    expect(ents.find((e) => e.raw === "DuckDB")?.distinctive).toBe(true);
+
+    const vllmEnts = extractComparisonEntities("vLLM SGLang TensorRT-LLM quantization");
+    expect(vllmEnts.map((e) => e.raw)).toEqual(["vLLM", "SGLang", "TensorRT-LLM"]);
+
+    const nowIso = new Date().toISOString();
+    const ranked = clusterAndRankArtifacts(
+      [
+        {
+          id: "bsky:noise1",
+          kind: "post",
+          source: "bluesky",
+          title: "TIL Turso libSQL SQLite embedded vector sync — @random.bsky.social",
+          url: "https://bsky.app/profile/random.bsky.social/post/1",
+          summary: "Turso libSQL SQLite DuckDB embedded vector sync thought",
+          authors: ["@random.bsky.social"],
+          publishedAt: nowIso,
+          metrics: { likes: 0, reposts: 0, comments: 0 },
+          tags: [],
+          links: [{ type: "discussion", url: "https://bsky.app/profile/random.bsky.social/post/1" }],
+          canonicalKeys: ["bsky:noise1"],
+          sourceRank: 0,
+        },
+        {
+          id: "github:duckdb/duckdb",
+          kind: "repo",
+          source: "github",
+          title: "duckdb/duckdb",
+          url: "https://github.com/duckdb/duckdb",
+          summary: "DuckDB is an analytical in-process SQL database management system",
+          authors: ["duckdb"],
+          publishedAt: "2020-01-01T00:00:00Z",
+          updatedAt: nowIso,
+          metrics: { stars: 44_000 },
+          tags: ["C++", "sql", "database"],
+          links: [{ type: "github", url: "https://github.com/duckdb/duckdb", canonicalKey: "github:duckdb/duckdb" }],
+          canonicalKeys: ["github:duckdb/duckdb"],
+          sourceRank: 1,
+        },
+        {
+          id: "github:tursodatabase/libsql",
+          kind: "repo",
+          source: "github",
+          title: "tursodatabase/libsql",
+          url: "https://github.com/tursodatabase/libsql",
+          summary: "libSQL is a fork of SQLite that is both Open Source, and Open Contributions.",
+          authors: ["tursodatabase"],
+          publishedAt: "2022-01-01T00:00:00Z",
+          updatedAt: nowIso,
+          metrics: { stars: 17_500 },
+          tags: ["Rust", "sqlite"],
+          links: [{ type: "github", url: "https://github.com/tursodatabase/libsql", canonicalKey: "github:tursodatabase/libsql" }],
+          canonicalKeys: ["github:tursodatabase/libsql"],
+          sourceRank: 2,
+        },
+      ],
+      { query: "embedded SQLite libSQL Turso DuckDB vector sync", sort: "relevance" },
+    );
+
+    // Both flagship repos must survive the relevance floor and outrank the 0-like Bluesky post
+    expect(ranked[0]!.primary.kind).toBe("repo");
+    expect(ranked[1]!.primary.kind).toBe("repo");
+    const ids = ranked.map((c) => c.primary.id);
+    expect(ids.slice(0, 2).sort()).toEqual(["github:duckdb/duckdb", "github:tursodatabase/libsql"]);
   });
 });

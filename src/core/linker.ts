@@ -8,8 +8,10 @@ import type {
 import { dedupeLinks } from "../utils/identifiers.js";
 import {
   expandQueryConcepts,
+  extractComparisonEntities,
   extractTitleFingerprints,
   tokenizeStemmed,
+  type ExtractedEntity,
 } from "../utils/query.js";
 
 const KIND_PRIORITY: Record<ArtifactKind, number> = {
@@ -101,14 +103,46 @@ function setOverlapCount(a: Set<string>, b: Set<string>): number {
 function computeQueryOverlap(
   conceptGroups: Array<Set<string>>,
   artifact: ResearchArtifact,
+  comparisonEntities: ExtractedEntity[] = [],
 ): number {
   if (conceptGroups.length === 0) return 0.7;
 
   const titleTokens = tokenizeStemmed(artifact.title);
   const bodyTokens = tokenizeStemmed(`${artifact.summary} ${artifact.tags.join(" ")}`);
 
+  // When a query compares >= 2 named tools/projects (e.g., "SQLite libSQL Turso DuckDB"),
+  // collapse the competing entity concept groups into a single OR-group so an official
+  // repo/paper for one entity isn't penalized for not mentioning all its competitors.
+  let effectiveGroups = conceptGroups;
+  if (comparisonEntities.length >= 2) {
+    const entityTokenSet = new Set<string>();
+    for (const ent of comparisonEntities) {
+      for (const tok of tokenizeStemmed(ent.raw)) entityTokenSet.add(tok);
+      entityTokenSet.add(ent.normalized);
+    }
+    const mergedEntityGroup = new Set<string>();
+    const nonEntityGroups: Array<Set<string>> = [];
+    for (const group of conceptGroups) {
+      let isEntityGroup = false;
+      for (const v of group) {
+        if (entityTokenSet.has(v)) {
+          isEntityGroup = true;
+          break;
+        }
+      }
+      if (isEntityGroup) {
+        for (const v of group) mergedEntityGroup.add(v);
+      } else {
+        nonEntityGroups.push(group);
+      }
+    }
+    if (mergedEntityGroup.size > 0) {
+      effectiveGroups = [...nonEntityGroups, mergedEntityGroup];
+    }
+  }
+
   let score = 0;
-  for (const group of conceptGroups) {
+  for (const group of effectiveGroups) {
     let matchedTitle = false;
     let matchedBody = false;
     for (const variant of group) {
@@ -124,7 +158,47 @@ function computeQueryOverlap(
     else if (matchedBody) score += 0.6;
   }
 
-  return Math.min(1, score / conceptGroups.length);
+  let overlap = Math.min(1, score / effectiveGroups.length);
+
+  // If a flagship repo/package directly matches an unambiguous technical entity name
+  // (e.g. `duckdb/duckdb` for `DuckDB`, `tursodatabase/libsql` for `libSQL`), preserve
+  // it above the relevance floor even when its description uses synonym wording.
+  if (comparisonEntities.length >= 2 && (artifact.kind === "repo" || artifact.kind === "package")) {
+    const repoLeaf = artifact.title.split("/").pop()?.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "") ?? "";
+    const exactDistinctiveMatch = comparisonEntities.some(
+      (e) => e.distinctive && (repoLeaf === e.normalized || titleTokens.has(e.normalized)),
+    );
+    if (exactDistinctiveMatch) {
+      overlap = Math.max(overlap, 0.52);
+    }
+  }
+
+  return overlap;
+}
+
+function computeSocialAuthorityMultiplier(
+  primary: ResearchArtifact,
+  sources: SourceId[],
+  allLinks: Array<{ type: string }>,
+): number {
+  if (sources.length >= 2 || primary.kind !== "post" || primary.source === "x") {
+    return 1.0;
+  }
+  const engagement =
+    (primary.metrics.likes ?? 0) +
+    (primary.metrics.reposts ?? 0) * 2 +
+    (primary.metrics.comments ?? 0);
+  const hasPrimaryResearchLink = allLinks.some(
+    (l) =>
+      l.type === "github" ||
+      l.type === "arxiv" ||
+      l.type === "paper" ||
+      l.type === "huggingface" ||
+      l.type === "doi",
+  );
+  if (engagement < 3 && !hasPrimaryResearchLink) return 0.55;
+  if (engagement < 5) return 0.78;
+  return 0.9;
 }
 
 function computeEngagementScore(artifacts: ResearchArtifact[]): number {
@@ -228,12 +302,14 @@ function diversifyClusters(
       const bucket = diversityBucket(candidate.primary.kind);
       const count = bucketCounts.get(bucket) ?? 0;
 
-      // Only grant diversity boost when candidate is solidly relevant
+      // Only grant diversity boost when candidate is solidly relevant; decay repeated
+      // social posts more sharply so 1-2 top discussions appear without crowding out primary sources.
       const qualityMultiplier =
         !options.hasQuery || candidate.relevance >= 0.42 || candidate.sources.length >= 2
           ? 1.0
           : 0.72;
-      const adjusted = (candidate.score * qualityMultiplier) / (1 + count * 0.2);
+      const decayStep = bucket === "social" ? 0.5 : 0.2;
+      const adjusted = (candidate.score * qualityMultiplier) / (1 + count * decayStep);
 
       if (adjusted > bestAdjusted) {
         bestAdjusted = adjusted;
@@ -263,6 +339,7 @@ export function clusterAndRankArtifacts(
   if (artifacts.length === 0) return [];
   const nowMs = options.nowMs ?? Date.now();
   const conceptGroups = expandQueryConcepts(options.query);
+  const comparisonEntities = extractComparisonEntities(options.query);
   const hasQuery = conceptGroups.length > 0;
 
   // Step 1: exact dedupe by artifact.id
@@ -385,10 +462,13 @@ export function clusterAndRankArtifacts(
 
     const bestSourceRank = Math.min(...members.map((m) => m.sourceRank ?? 5));
     const rankSignal = 1 / (1 + bestSourceRank * 0.3);
-    const relevance = Math.max(...members.map((m) => computeQueryOverlap(conceptGroups, m)));
+    const relevance = Math.max(
+      ...members.map((m) => computeQueryOverlap(conceptGroups, m, comparisonEntities)),
+    );
     const engagementSignal = computeEngagementScore(members);
     const recencySignal = computeRecencyScore(members, nowMs);
     const crossSourceBonus = Math.min(2.4, (sources.length - 1) * 1.0);
+    const authorityMultiplier = computeSocialAuthorityMultiplier(primary, sources, allLinks);
 
     let score: number;
     if (options.sort === "recent") {
@@ -413,6 +493,7 @@ export function clusterAndRankArtifacts(
         engagementSignal * 0.75 +
         recencySignal * 0.7;
     }
+    score *= authorityMultiplier;
 
     clusters.push({
       primary,
