@@ -8,6 +8,7 @@ import { extractMatchingBlocks } from "../src/core/inspectors.js";
 import { clusterAndRankArtifacts } from "../src/core/linker.js";
 import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
 import { formatBriefOutput, formatInspectionOutput, formatPulseOutput } from "../src/format.js";
+import { buildArxivSearchQuery } from "../src/sources/arxiv.js";
 import { parseGhHostsYamlToken } from "../src/sources/github.js";
 import { normalizeRedditPost } from "../src/sources/reddit.js";
 import { SourceRegistry } from "../src/sources/registry.js";
@@ -874,5 +875,71 @@ describe("regression suite from code review", () => {
     expect(rendered).toContain("github:loro-dev/loro");
     expect(rendered).toContain("### Talks, Videos & Community Discussions (1)");
     expect(rendered).toContain("youtube:abc12345678");
+  });
+
+  it("distills arXiv core terms, pushes submittedDate range into query, and boosts fresh relevant papers in pulse", () => {
+    const fixedNow = new Date("2026-12-29T12:00:00Z");
+    const since = new Date("2025-12-29T12:00:00Z");
+    const sq = buildArxivSearchQuery(
+      "binary quantization text embeddings RAG retrieval empirical evidence",
+      { query: "binary quantization text embeddings RAG retrieval empirical evidence", domain: "ai", recency: "any", sort: "relevance", limit: 8 },
+      { maxTerms: 3, submittedSince: since, now: fixedNow },
+    );
+    expect(sq).toBe("(all:binary AND all:quantization AND all:embeddings) AND submittedDate:[202512291200 TO 202612301200]");
+
+    const oldPaper: ResearchArtifact = {
+      id: "hf:paper:1901.01695",
+      kind: "paper",
+      source: "huggingface",
+      title: "Binary Quantization of Text Embeddings for Retrieval",
+      url: "https://huggingface.co/papers/1901.01695",
+      summary: "Classic 2019 study on binary quantization of text embeddings.",
+      authors: [],
+      publishedAt: "2019-01-07T00:00:00Z",
+      metrics: { upvotes: 0 },
+      tags: [],
+      links: [],
+      canonicalKeys: ["arxiv:1901.01695"],
+      sourceRank: 0,
+    };
+    const freshPaper: ResearchArtifact = {
+      id: "arxiv:2612.43014",
+      kind: "paper",
+      source: "arxiv",
+      title: "Small Vectors, Lost Meaning: Why Embedding Compression Reverses Negation",
+      url: "https://arxiv.org/abs/2612.43014",
+      summary: "Empirical study of binary quantization of text embeddings in RAG showing 30% negation flips.",
+      authors: [],
+      publishedAt: "2026-12-26T00:00:00Z",
+      metrics: {},
+      tags: [],
+      links: [],
+      canonicalKeys: ["arxiv:2612.43014"],
+      sourceRank: 0,
+    };
+    const irrelevantFreshPaper: ResearchArtifact = {
+      id: "arxiv:2612.99999",
+      kind: "paper",
+      source: "arxiv",
+      title: "Quantum Compilation for Retail Pricing",
+      url: "https://arxiv.org/abs/2612.99999",
+      summary: "Unrelated 2026 paper about quantum circuits.",
+      authors: [],
+      publishedAt: "2026-12-28T00:00:00Z",
+      metrics: {},
+      tags: [],
+      links: [],
+      canonicalKeys: ["arxiv:2612.99999"],
+      sourceRank: 0,
+    };
+
+    const ranked = clusterAndRankArtifacts([oldPaper, freshPaper, irrelevantFreshPaper], {
+      query: "binary quantization text embeddings RAG",
+      sort: "relevance",
+      nowMs: fixedNow.getTime(),
+      preferFresh: true,
+    });
+    expect(ranked[0]!.primary.id).toBe("arxiv:2612.43014");
+    expect(ranked.map((c) => c.primary.id)).not.toContain("arxiv:2612.99999");
   });
 });

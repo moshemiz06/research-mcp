@@ -189,6 +189,7 @@ export class ResearchEngine {
     includeX?: boolean;
     includeSaved?: boolean;
     noCache?: boolean;
+    preferFresh?: boolean;
     adapterDeadlineMs?: number;
     recency?: RecencyWindow;
     sort?: SortMode;
@@ -208,6 +209,7 @@ export class ResearchEngine {
       domain,
       sources: params.sources ? [...params.sources].sort() : null,
       includeX: Boolean(params.includeX),
+      preferFresh: Boolean(params.preferFresh),
       recency,
       sort,
       limit,
@@ -235,6 +237,7 @@ export class ResearchEngine {
         recency,
         sort,
         limit: perSourceLimit,
+        preferFresh: params.preferFresh,
         filters: params.filters,
       };
 
@@ -288,6 +291,7 @@ export class ResearchEngine {
         query: params.query,
         sort,
         limit,
+        preferFresh: params.preferFresh,
       });
 
       const out: ResearchSearchOutput = {
@@ -520,6 +524,7 @@ export class ResearchEngine {
       includeX: false,
       includeSaved: false,
       noCache: params.noCache,
+      preferFresh: true,
       adapterDeadlineMs: 1_550,
       recency,
       sort: "relevance",
