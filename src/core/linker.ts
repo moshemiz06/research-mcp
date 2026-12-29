@@ -337,6 +337,7 @@ export function clusterAndRankArtifacts(
     sort: SortMode;
     nowMs?: number;
     limit?: number;
+    preferFresh?: boolean;
   },
 ): ClusteredResult[] {
   if (artifacts.length === 0) return [];
@@ -494,12 +495,13 @@ export function clusterAndRankArtifacts(
         recencySignal * 0.5 +
         directBonus;
     } else {
+      const recencyWeight = options.preferFresh && relevance >= 0.35 ? 1.35 : 0.7;
       score =
         relevance * 3.4 +
         rankSignal * 1.9 +
         crossSourceBonus * 1.45 +
         engagementSignal * 0.75 +
-        recencySignal * 0.7 +
+        recencySignal * recencyWeight +
         directBonus;
     }
     score *= authorityMultiplier;

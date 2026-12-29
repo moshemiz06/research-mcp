@@ -99,6 +99,8 @@ export interface SearchQuery {
   recency: RecencyWindow;
   sort: SortMode;
   limit: number;
+  /** Hint from Fast Mode (`pulse`) to prefer recent papers/studies without extra API bursts. */
+  preferFresh?: boolean;
   /** Optional provider-specific extras (e.g., github language, arxiv category, x handles). */
   filters?: {
     language?: string;

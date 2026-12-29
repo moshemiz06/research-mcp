@@ -98,7 +98,7 @@ export function parseArxivFeed(xml: string): ResearchArtifact[] {
       source: "arxiv",
       title,
       url: `https://arxiv.org/abs/${arxivId}`,
-      summary: truncateText(summary, 1100),
+      summary: truncateText(summary, 1600),
       authors,
       publishedAt: entry.published,
       updatedAt: entry.updated,
@@ -121,12 +121,75 @@ function extractExplicitArxivIds(text: string): string[] {
   return [...new Set(matches.map((m) => m.replace(/v\d+$/i, "")))].slice(0, 5);
 }
 
-function buildArxivSearchQuery(queryText: string, query: SearchQuery): string {
-  const cleaned = toLexicalQuery(queryText, 4).replace(/[()"]/g, " ");
-  const terms = cleaned
+const ARXIV_GENERIC_MODIFIERS = new Set([
+  "text",
+  "data",
+  "empirical",
+  "evidence",
+  "study",
+  "studies",
+  "paper",
+  "papers",
+  "scores",
+  "score",
+  "benchmark",
+  "benchmarks",
+  "evaluation",
+  "retrieval",
+  "rag",
+  "method",
+  "methods",
+  "system",
+  "systems",
+  "model",
+  "models",
+  "performance",
+  "results",
+  "lossless",
+  "near-lossless",
+  "current",
+  "recent",
+  "latest",
+  "2025",
+  "2026",
+  "2027",
+]);
+
+const FRESHNESS_CUE_REGEX =
+  /\b(?:fresh|recent|new|newest|latest|2025|2026|2027|still|today|safe|blindly|empirical|evidence|current|now|changed|state\s+of)\b/i;
+
+function formatArxivDateBound(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}`;
+}
+
+export function buildArxivSearchQuery(
+  queryText: string,
+  query: SearchQuery,
+  options: { maxTerms?: number; submittedSince?: Date; now?: Date } = {},
+): string {
+  const maxTerms = options.maxTerms ?? 4;
+  const cleaned = toLexicalQuery(queryText, 6).replace(/[()"]/g, " ");
+  const allTerms = cleaned
     .split(/\s+/)
-    .filter((t) => t.length > 0 && !/^\d{4}\.\d{4,5}(?:v\d+)?$/i.test(t) && !/^arxiv$/i.test(t))
-    .slice(0, 4);
+    .filter((t) => t.length > 0 && !/^\d{4}\.\d{4,5}(?:v\d+)?$/i.test(t) && !/^arxiv$/i.test(t));
+
+  let terms: string[];
+  if (allTerms.length > maxTerms) {
+    const specific = allTerms.filter((t) => !ARXIV_GENERIC_MODIFIERS.has(t.toLowerCase()));
+    if (specific.length >= Math.min(2, maxTerms)) {
+      terms = specific.slice(0, maxTerms);
+    } else {
+      const seen = new Set(specific.map((t) => t.toLowerCase()));
+      terms = [
+        ...specific,
+        ...allTerms.filter((t) => !seen.has(t.toLowerCase())),
+      ].slice(0, maxTerms);
+    }
+  } else {
+    terms = allTerms.slice(0, maxTerms);
+  }
+
   const expr =
     terms.length > 1
       ? terms.map((t) => `all:${t}`).join(" AND ")
@@ -138,6 +201,13 @@ function buildArxivSearchQuery(queryText: string, query: SearchQuery): string {
   } else if (query.domain === "math") {
     filters.push("(cat:math.* OR cat:stat.*)");
   }
+
+  const since = options.submittedSince ?? recencyToCutoffDate(query.recency);
+  if (since) {
+    const end = new Date((options.now?.getTime() ?? Date.now()) + 24 * 60 * 60 * 1000);
+    filters.push(`submittedDate:[${formatArxivDateBound(since)} TO ${formatArxivDateBound(end)}]`);
+  }
+
   return filters.join(" AND ");
 }
 
@@ -258,11 +328,20 @@ export class ArxivAdapter implements SourceAdapter {
 
       const fetchFeed = async (
         text: string,
-        sortBy: "relevance" | "submittedDate" = query.sort === "recent" ? "submittedDate" : "relevance",
-        maxResults = Math.min(Math.max(query.limit, 1), 20),
+        opts: {
+          sortBy?: "relevance" | "submittedDate";
+          maxResults?: number;
+          maxTerms?: number;
+          submittedSince?: Date;
+        } = {},
       ): Promise<ResearchArtifact[]> => {
+        const sortBy = opts.sortBy ?? (query.sort === "recent" ? "submittedDate" : "relevance");
+        const maxResults = opts.maxResults ?? Math.min(Math.max(query.limit, 1), 20);
         const params = new URLSearchParams({
-          search_query: buildArxivSearchQuery(text, query),
+          search_query: buildArxivSearchQuery(text, query, {
+            maxTerms: opts.maxTerms,
+            submittedSince: opts.submittedSince,
+          }),
           start: "0",
           max_results: String(maxResults),
           sortBy,
@@ -276,16 +355,51 @@ export class ArxivAdapter implements SourceAdapter {
         return parseArxivFeed(xml);
       };
 
-      let artifacts = await fetchFeed(query.query);
-      if (artifacts.length < 2) {
-        const relaxed = relaxLexicalQuery(query.query);
-        if (relaxed) {
-          const extra = await fetchFeed(relaxed).catch(() => [] as ResearchArtifact[]);
+      let artifacts: ResearchArtifact[];
+      if (query.preferFresh && query.recency === "any") {
+        const hasFreshCue = query.sort === "recent" || FRESHNESS_CUE_REGEX.test(query.query);
+        if (hasFreshCue) {
+          // Single newest-first call over core technical terms so brand-new unnamed empirical papers surface immediately
+          artifacts = await fetchFeed(query.query, {
+            sortBy: "submittedDate",
+            maxTerms: 3,
+          });
+        } else {
+          // Single relevance-ranked call scoped to the last 12 months; falls back to all-time only if <2 hits
+          const twelveMonthsAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+          artifacts = await fetchFeed(query.query, {
+            sortBy: "relevance",
+            maxTerms: 4,
+            submittedSince: twelveMonthsAgo,
+          });
+        }
+        if (artifacts.length < 2) {
+          const allTime = await fetchFeed(query.query, {
+            sortBy: "relevance",
+            maxTerms: 3,
+          }).catch(() => [] as ResearchArtifact[]);
           const seen = new Set(artifacts.map((a) => a.id));
-          for (const paper of extra) {
+          for (const paper of allTime) {
             if (!seen.has(paper.id)) {
               seen.add(paper.id);
               artifacts.push(paper);
+            }
+          }
+        }
+      } else {
+        artifacts = await fetchFeed(query.query);
+        if (artifacts.length < 2) {
+          const relaxed = relaxLexicalQuery(query.query);
+          if (relaxed) {
+            const extra = await fetchFeed(relaxed, { maxTerms: 3 }).catch(
+              () => [] as ResearchArtifact[],
+            );
+            const seen = new Set(artifacts.map((a) => a.id));
+            for (const paper of extra) {
+              if (!seen.has(paper.id)) {
+                seen.add(paper.id);
+                artifacts.push(paper);
+              }
             }
           }
         }

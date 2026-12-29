@@ -312,7 +312,7 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
     const meta = [c.primary.kind, c.sources.join("+"), date, m || null]
       .filter(Boolean)
       .join(" · ");
-    const snippetLimit = i < 2 ? 1050 : i < 4 ? 420 : 240;
+    const snippetLimit = i === 0 ? 1500 : i < 3 ? 650 : 240;
     const summary = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, snippetLimit);
     lines.push(
       `${i + 1}. **${c.primary.title}** (\`${c.primary.id}\`) — ${meta}\n   ${c.primary.url}\n   ${summary}`,
