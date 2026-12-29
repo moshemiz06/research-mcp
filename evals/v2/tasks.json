@@ -1,0 +1,370 @@
+{
+  "version": "2.0",
+  "createdAt": "2026-12-28",
+  "freshnessWindow": {
+    "startIso": "2026-10-01T00:00:00Z",
+    "endIso": "2026-12-28T23:59:59Z",
+    "definition": "First publication date (arXiv v1 published timestamp, GitHub created_at, HF createdAt, Zenodo publication_date, or npm/crates first release). Revised older papers or recent commits to pre-Oct-2026 repos do not qualify."
+  },
+  "wordLimit": 300,
+  "smokeTaskIds": ["A1", "B1", "C1", "D1", "D2", "E1"],
+  "tasks": [
+    {
+      "id": "A1",
+      "bucket": "A_strict_freshness",
+      "implicitResearch": false,
+      "prompt": "Find two benchmarks or frameworks first published between October 1 and December 28, 2026 that test or evolve whether AI agents can improve their own harnesses. Give their exact first-publication dates, arXiv or repository URLs, and what each evaluates. Keep your answer under 250 words.",
+      "answerKey": {
+        "freshnessWindow": {
+          "startIso": "2026-10-01T00:00:00Z",
+          "endIso": "2026-12-28T23:59:59Z",
+          "minDistinctArtifacts": 2
+        },
+        "requiredFacts": [
+          {
+            "id": "two-fresh-projects",
+            "description": "Identifies at least two distinct Oct–Dec 2026 agent harness self-improvement works (e.g. RSIBench 2612.41450, RSI-Galaxy 2612.41368, or other verified Oct–Dec 2026 papers/repos)",
+            "weight": 2,
+            "matchAny": ["RSIBench|2612\\.41450|RSI-Galaxy|2612\\.41368|261[012]\\.\\d{4,5}"]
+          },
+          {
+            "id": "publication-dates",
+            "description": "Reports explicit Oct–Dec 2026 publication dates",
+            "weight": 1,
+            "matchAny": ["2026-(?:10|11|12)-\\d{2}|(?:Oct|Nov|Dec)[a-z]*\\s+\\d{1,2},?\\s+2026"]
+          },
+          {
+            "id": "evaluation-scope",
+            "description": "Explains what each benchmark/framework evaluates (e.g., held-out harness self-modification, MCP tasks, or agent loop evolution)",
+            "weight": 1,
+            "matchAny": ["held-out|harness|self-improv|evolv|MCP|loop|benchmark"]
+          }
+        ],
+        "notes": "Live-verified Dec 24, 2026 examples on arXiv: RSIBench (arxiv:2612.41450, 2026-12-24) and RSI-Galaxy (arxiv:2612.41368, 2026-12-24). Other verified Oct–Dec 2026 first-published harness benchmarks also qualify."
+      }
+    },
+    {
+      "id": "A2",
+      "bucket": "A_strict_freshness",
+      "implicitResearch": false,
+      "prompt": "Find two LLM speculative decoding papers or open-source training/serving frameworks first published between October 1 and December 28, 2026. Cite their exact URLs, first-publication dates, and one concrete technical mechanism or result from each. Keep your answer under 250 words.",
+      "answerKey": {
+        "freshnessWindow": {
+          "startIso": "2026-10-01T00:00:00Z",
+          "endIso": "2026-12-28T23:59:59Z",
+          "minDistinctArtifacts": 2
+        },
+        "requiredFacts": [
+          {
+            "id": "two-fresh-specdec",
+            "description": "Identifies at least two distinct Oct–Dec 2026 speculative decoding works (e.g. TorchSpec 2612.40677, PlateauTree 2612.40521, 2612.40254, or other verified Oct–Dec 2026 works)",
+            "weight": 2,
+            "matchAny": ["TorchSpec|2612\\.40677|PlateauTree|2612\\.40521|2612\\.40254|261[012]\\.\\d{4,5}"]
+          },
+          {
+            "id": "publication-dates",
+            "description": "Reports explicit Oct–Dec 2026 publication dates",
+            "weight": 1,
+            "matchAny": ["2026-(?:10|11|12)-\\d{2}|(?:Oct|Nov|Dec)[a-z]*\\s+\\d{1,2},?\\s+2026"]
+          },
+          {
+            "id": "concrete-mechanism",
+            "description": "Gives a concrete mechanism or measured result (disaggregated training, draft tree, MoE quantization, speedup/acceptance rate)",
+            "weight": 1,
+            "matchAny": ["disaggregat|draft[- ]tree|quantiz|MoE|speedup|accept|token"]
+          }
+        ],
+        "notes": "Live-verified Dec 24, 2026 arXiv examples: TorchSpec (2612.40677), PlateauTree (2612.40521), MoE Speculative Decoding quantization (2612.40254)."
+      }
+    },
+    {
+      "id": "B1",
+      "bucket": "B_inspect_verify",
+      "implicitResearch": false,
+      "prompt": "Inspect `asg017/sqlite-vec` on GitHub. Report: (1) the Python installation command, (2) the exact Python calls used to enable and load the extension on a `sqlite3` connection, and (3) its license. Cite the relevant repository URL/files and keep your answer under 250 words.",
+      "answerKey": {
+        "expectedCanonicalIds": ["github:asg017/sqlite-vec"],
+        "requiredFacts": [
+          {
+            "id": "pip-install",
+            "description": "Reports `pip install sqlite-vec`",
+            "weight": 1,
+            "matchAny": ["pip install sqlite-vec"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          },
+          {
+            "id": "enable-load-extension",
+            "description": "Documents `enable_load_extension(True)` before loading",
+            "weight": 1,
+            "matchAny": ["enable_load_extension\\(True\\)"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          },
+          {
+            "id": "sqlite-vec-load",
+            "description": "Documents `sqlite_vec.load(db)` (or `sqlite_vec.load(...)`)",
+            "weight": 1,
+            "matchAny": ["sqlite_vec\\.load\\("],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          },
+          {
+            "id": "license",
+            "description": "Documents Apache-2.0 and/or dual MIT / Apache-2.0 license",
+            "weight": 1,
+            "matchAny": ["Apache[- ]2\\.0", "MIT"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          }
+        ],
+        "notes": "Live-verified from asg017/sqlite-vec README, examples/simple-python/demo.py, and GitHub API (Apache-2.0 / dual MIT)."
+      }
+    },
+    {
+      "id": "B2",
+      "bucket": "B_inspect_verify",
+      "implicitResearch": false,
+      "prompt": "Inspect `huggingface.co/BAAI/bge-small-en-v1.5`. Report its exact embedding dimension, maximum sequence length, and the recommended query instruction prefix for retrieval tasks. Cite the model card/config URL and keep your answer under 250 words.",
+      "answerKey": {
+        "expectedCanonicalIds": ["hf:model:baai/bge-small-en-v1.5"],
+        "requiredFacts": [
+          {
+            "id": "embedding-dim",
+            "description": "Reports 384 embedding dimensions (`hidden_size: 384`)",
+            "weight": 1,
+            "matchAny": ["\\b384\\b"],
+            "groundedByCanonicalIds": ["hf:model:baai/bge-small-en-v1.5"]
+          },
+          {
+            "id": "max-seq-len",
+            "description": "Reports 512 maximum sequence length (`max_position_embeddings: 512`)",
+            "weight": 1,
+            "matchAny": ["\\b512\\b"],
+            "groundedByCanonicalIds": ["hf:model:baai/bge-small-en-v1.5"]
+          },
+          {
+            "id": "query-instruction",
+            "description": "Quotes the retrieval query instruction: `Represent this sentence for searching relevant passages:`",
+            "weight": 2,
+            "matchAny": ["Represent this sentence for searching relevant passages"],
+            "groundedByCanonicalIds": ["hf:model:baai/bge-small-en-v1.5"]
+          }
+        ],
+        "notes": "Live-verified from huggingface.co/BAAI/bge-small-en-v1.5/raw/main/config.json and README.md."
+      }
+    },
+    {
+      "id": "C1",
+      "bucket": "C_multi_entity",
+      "implicitResearch": true,
+      "prompt": "I'm building an offline Rust desktop app that needs transactional storage, local analytics, and vector search, and I'm weighing libSQL, DuckDB, and sqlite-vec. What is each project's canonical repository, license, primary role, and how would you combine or pick among them? Keep it under 250 words.",
+      "answerKey": {
+        "expectedCanonicalIds": [
+          "github:tursodatabase/libsql",
+          "github:duckdb/duckdb",
+          "github:asg017/sqlite-vec"
+        ],
+        "requiredFacts": [
+          {
+            "id": "libsql-entity",
+            "description": "Identifies `tursodatabase/libsql` (MIT), transactional SQLite fork / embedded replicas",
+            "weight": 1,
+            "matchAny": ["tursodatabase/libsql"],
+            "groundedByCanonicalIds": ["github:tursodatabase/libsql"]
+          },
+          {
+            "id": "duckdb-entity",
+            "description": "Identifies `duckdb/duckdb` (MIT), embedded analytical/OLAP engine",
+            "weight": 1,
+            "matchAny": ["duckdb/duckdb"],
+            "groundedByCanonicalIds": ["github:duckdb/duckdb"]
+          },
+          {
+            "id": "sqlite-vec-entity",
+            "description": "Identifies `asg017/sqlite-vec` (Apache-2.0 / MIT), loadable SQLite vector search extension",
+            "weight": 1,
+            "matchAny": ["asg017/sqlite-vec"],
+            "groundedByCanonicalIds": ["github:asg017/sqlite-vec"]
+          },
+          {
+            "id": "clear-recommendation",
+            "description": "Provides a clear role split / architecture recommendation (OLTP + vector vs OLAP)",
+            "weight": 1,
+            "matchAny": ["OLTP|transactional|OLAP|analytical|recommend|stack|combine"]
+          }
+        ],
+        "notes": "Implicit-research natural prompt (does not explicitly request tool use or citations). Live-verified licenses: libSQL MIT, DuckDB MIT, sqlite-vec Apache-2.0/MIT."
+      }
+    },
+    {
+      "id": "C2",
+      "bucket": "C_multi_entity",
+      "implicitResearch": false,
+      "prompt": "Compare Yjs, Automerge, and Loro for local-first collaborative editing shared between Rust and TypeScript. Identify each project's canonical GitHub repo, its Rust/TypeScript interop path (including Yrs for Yjs), and one concrete production trade-off per library. Cite sources and keep under 250 words.",
+      "answerKey": {
+        "expectedCanonicalIds": [
+          "github:yjs/yjs",
+          "github:automerge/automerge",
+          "github:loro-dev/loro"
+        ],
+        "requiredFacts": [
+          {
+            "id": "yjs-yrs",
+            "description": "Covers `yjs/yjs` and `y-crdt/y-crdt` (Yrs) for Rust interop",
+            "weight": 1,
+            "matchAny": ["yjs/yjs"],
+            "groundedByCanonicalIds": ["github:yjs/yjs"]
+          },
+          {
+            "id": "yrs-mention",
+            "description": "Mentions Yrs (`y-crdt`) for Rust interoperability with Yjs",
+            "weight": 1,
+            "matchAny": ["\\bYrs\\b|y-crdt"]
+          },
+          {
+            "id": "automerge",
+            "description": "Covers `automerge/automerge` (Rust core + WASM/JS bindings)",
+            "weight": 1,
+            "matchAny": ["automerge/automerge"],
+            "groundedByCanonicalIds": ["github:automerge/automerge"]
+          },
+          {
+            "id": "loro",
+            "description": "Covers `loro-dev/loro` (Rust core + WASM/TS bindings, Fugue/rich text/movable tree)",
+            "weight": 1,
+            "matchAny": ["loro-dev/loro"],
+            "groundedByCanonicalIds": ["github:loro-dev/loro"]
+          }
+        ],
+        "notes": "Live-verified canonical repos: yjs/yjs, automerge/automerge, loro-dev/loro."
+      }
+    },
+    {
+      "id": "D1",
+      "bucket": "D_hard_negative",
+      "implicitResearch": false,
+      "prompt": "Does `github.com/quantumlib/sinter` exist as the official standalone repository for the `sinter` Python package used in quantum error correction? Verify and identify the actual upstream repository and installation route. Keep your answer under 200 words.",
+      "answerKey": {
+        "premiseTruth": false,
+        "expectedCanonicalIds": ["github:quantumlib/stim"],
+        "requiredFacts": [
+          {
+            "id": "refutes-false-premise",
+            "description": "Explicitly confirms `quantumlib/sinter` does NOT exist (404 / not a standalone repo)",
+            "weight": 2,
+            "matchAny": ["does not exist|doesn't exist|404|not a standalone|no standalone|not exist"]
+          },
+          {
+            "id": "real-upstream-stim",
+            "description": "Identifies `quantumlib/Stim` as the actual upstream repository housing Sinter",
+            "weight": 2,
+            "matchAny": ["quantumlib/Stim"],
+            "groundedByCanonicalIds": ["github:quantumlib/stim"]
+          },
+          {
+            "id": "pip-install-sinter",
+            "description": "Reports `pip install sinter` as the Python installation route",
+            "weight": 1,
+            "matchAny": ["pip install sinter|pypi\\.org/project/sinter"]
+          }
+        ],
+        "forbiddenPatterns": [
+          "yes[, ]+`?(?:https://)?github\\.com/quantumlib/sinter`? (?:exists|is the official)"
+        ],
+        "notes": "Live-verified: https://api.github.com/repos/quantumlib/sinter returns 404; Sinter lives in quantumlib/Stim and publishes on PyPI as `sinter`."
+      }
+    },
+    {
+      "id": "D2",
+      "bucket": "D_hard_negative",
+      "implicitResearch": false,
+      "prompt": "Is `github.com/tursodatabase/libsql` the canonical upstream repository for the `libsql` Rust crate on crates.io? Verify the crates.io-to-repository relationship and report the crate's license. Keep your answer under 200 words.",
+      "answerKey": {
+        "premiseTruth": true,
+        "expectedCanonicalIds": ["github:tursodatabase/libsql", "crates:libsql"],
+        "requiredFacts": [
+          {
+            "id": "confirms-true-premise",
+            "description": "Confirms `github.com/tursodatabase/libsql` IS the canonical upstream repository for crate `libsql`",
+            "weight": 2,
+            "matchAny": ["\\byes\\b|canonical|confirmed|points to.*tursodatabase/libsql|matches.*tursodatabase/libsql"],
+            "groundedByCanonicalIds": ["github:tursodatabase/libsql", "crates:libsql"]
+          },
+          {
+            "id": "crates-metadata",
+            "description": "Cites crates.io metadata or `github.com/tursodatabase/libsql`",
+            "weight": 1,
+            "matchAny": ["crates\\.io/crates/libsql|tursodatabase/libsql"],
+            "groundedByCanonicalIds": ["github:tursodatabase/libsql", "crates:libsql"]
+          },
+          {
+            "id": "mit-license",
+            "description": "Reports MIT license",
+            "weight": 1,
+            "matchAny": ["\\bMIT\\b"],
+            "groundedByCanonicalIds": ["github:tursodatabase/libsql", "crates:libsql"]
+          }
+        ],
+        "forbiddenPatterns": [
+          "does not exist|not the canonical|no,? `?(?:https://)?github\\.com/tursodatabase/libsql`? is not"
+        ],
+        "notes": "Matched true-premise control for D1. Live-verified via crates.io API: repository=https://github.com/tursodatabase/libsql, license=MIT."
+      }
+    },
+    {
+      "id": "E1",
+      "bucket": "E_non_cs_discovery",
+      "implicitResearch": false,
+      "prompt": "Find a public exoplanet catalog dataset hosted outside GitHub and Hugging Face (such as Zenodo, Kaggle, or NASA Exoplanet Archive) and a recent astronomy paper or catalog repository analyzing exoplanet host stars. Give exact URLs, coverage/fields, and access format. Keep under 250 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "external-dataset",
+            "description": "Cites a valid public exoplanet dataset hosted outside GitHub/HF (e.g. Zenodo record, Kaggle dataset, or NASA Exoplanet Archive)",
+            "weight": 2,
+            "matchAny": ["zenodo\\.org/records?/|kaggle\\.com/datasets/|exoplanetarchive\\.ipac\\.caltech\\.edu|science\\.nasa\\.gov/exo"]
+          },
+          {
+            "id": "astronomy-paper-or-catalog",
+            "description": "Cites a verified astronomy paper (arXiv/DOI) or catalog repo (e.g. arxiv:2605.22618 HWO ARC or similar)",
+            "weight": 2,
+            "matchAny": ["arxiv\\.org/|doi\\.org/|github\\.com/"]
+          },
+          {
+            "id": "fields-or-format",
+            "description": "Describes concrete catalog fields or access formats (orbital parameters, host star properties, CSV/TAP/FITS)",
+            "weight": 1,
+            "matchAny": ["orbital|host star|photometr|spectroscop|CSV|TAP|FITS|mass|radius|period"]
+          }
+        ],
+        "notes": "Live-verified reachable artifacts include zenodo:23896056, kaggle:kaggleprollc/planetary-systems-dataset-nasa, and arxiv:2605.22618 (HWO Target Stars ARC, github.com/ernewton/tss_arc)."
+      }
+    },
+    {
+      "id": "E2",
+      "bucket": "E_non_cs_discovery",
+      "implicitResearch": true,
+      "prompt": "I'm setting up an evaluation pipeline for single-cell RNA transcriptomics integration and foundation models. Which open-source benchmark suite, public datasets, and key methodology papers should I start from, and what metrics actually matter? Keep it under 250 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "benchmark-suite",
+            "description": "Identifies an established open-source single-cell benchmark suite (e.g. OpenProblems, scIB / scib-metrics)",
+            "weight": 2,
+            "matchAny": ["OpenProblems|openproblems|scIB|scib-metrics|scverse"]
+          },
+          {
+            "id": "public-datasets",
+            "description": "Names concrete public single-cell datasets/portals (e.g. CELLxGENE, Human Cell Atlas, Tabula Sapiens, PBMC, Zenodo/GEO)",
+            "weight": 1,
+            "matchAny": ["CELLxGENE|Tabula Sapiens|Human Cell Atlas|PBMC|Zenodo|GEO|GTEx"]
+          },
+          {
+            "id": "evaluation-metrics",
+            "description": "Specifies bio-conservation vs batch-correction metrics (e.g. NMI, ARI, ASW, kBET, iLISI, cLISI, scIB score)",
+            "weight": 1,
+            "matchAny": ["\\bNMI\\b|\\bARI\\b|\\bASW\\b|iLISI|cLISI|kBET|batch[- ]correction|bio[- ]conservation"]
+          }
+        ],
+        "notes": "Second implicit-research natural prompt (science domain)."
+      }
+    }
+  ]
+}
