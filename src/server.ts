@@ -23,6 +23,7 @@ import {
   formatTrendingOutput,
   formatWatchList,
 } from "./format.js";
+import { recordUsage, type SourceTelemetryStat } from "./utils/telemetry.js";
 
 const SOURCE_IDS = [
   "github",
@@ -79,14 +80,31 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       },
     },
     async (args) => {
+      const started = Date.now();
       const result = await engine.pulse({
         query: args.query,
         domain: args.domain,
         recency: args.recency,
         limit: args.limit,
       });
+      const text = formatPulseOutput(result);
+      await recordUsage({
+        surface: "mcp",
+        command: "pulse",
+        query: args.query,
+        domain: result.resolvedDomain,
+        durationMs: Date.now() - started,
+        cacheHit: result.cacheHit,
+        resultCount: result.clusters.length,
+        outputChars: text.length,
+        topIds: result.clusters.slice(0, 3).map((c) => c.primary.id),
+        sourceStats: result.sourceStats?.map(
+          (s): SourceTelemetryStat => ({ source: s.source, count: s.count, ms: s.durationMs, warn: s.warning }),
+        ),
+        warnings: result.warnings,
+      });
       return {
-        content: [{ type: "text", text: formatPulseOutput(result) }],
+        content: [{ type: "text", text }],
       };
     },
   );
@@ -117,6 +135,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       },
     },
     async (args) => {
+      const started = Date.now();
       const result = await engine.brief({
         query: args.query,
         domain: args.domain,
@@ -134,8 +153,29 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           xHandles: args.xHandles,
         },
       });
+      const text = formatBriefOutput(result);
+      const allIds = [
+        ...result.deepDives.map((d) => d.cluster.primary.id),
+        ...result.additionalResults.map((c) => c.primary.id),
+      ];
+      await recordUsage({
+        surface: "mcp",
+        command: "brief",
+        query: args.query,
+        domain: result.resolvedDomain,
+        durationMs: Date.now() - started,
+        cacheHit: result.cacheHit,
+        resultCount: allIds.length,
+        totalArtifacts: result.totalArtifacts,
+        outputChars: text.length,
+        topIds: allIds.slice(0, 3),
+        sourceStats: result.sourceStats?.map(
+          (s): SourceTelemetryStat => ({ source: s.source, count: s.count, ms: s.durationMs, warn: s.warning }),
+        ),
+        warnings: result.warnings,
+      });
       return {
-        content: [{ type: "text", text: formatBriefOutput(result) }],
+        content: [{ type: "text", text }],
       };
     },
   );
@@ -194,6 +234,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       },
     },
     async (args) => {
+      const started = Date.now();
       const result = await engine.search({
         query: args.query,
         domain: args.domain,
@@ -209,8 +250,25 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           xHandles: args.xHandles,
         },
       });
+      const text = formatSearchOutput(result);
+      await recordUsage({
+        surface: "mcp",
+        command: "search",
+        query: args.query,
+        domain: result.resolvedDomain,
+        durationMs: Date.now() - started,
+        cacheHit: result.cacheHit,
+        resultCount: result.clusters.length,
+        totalArtifacts: result.totalArtifacts,
+        outputChars: text.length,
+        topIds: result.clusters.slice(0, 3).map((c) => c.primary.id),
+        sourceStats: result.sourceStats.map(
+          (s): SourceTelemetryStat => ({ source: s.source, count: s.count, ms: s.durationMs, warn: s.warning }),
+        ),
+        warnings: result.sourceStats.filter((s) => s.warning).map((s) => `${s.source}: ${s.warning}`),
+      });
       return {
-        content: [{ type: "text", text: formatSearchOutput(result) }],
+        content: [{ type: "text", text }],
       };
     },
   );
@@ -286,6 +344,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       },
     },
     async (args) => {
+      const started = Date.now();
       try {
         const result = await engine.inspect(args.target, {
           path: args.path,
@@ -293,16 +352,37 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           maxChars: args.maxChars,
           includeFullText: args.includeFullText,
         });
+        const text = formatInspectionOutput(result);
+        await recordUsage({
+          surface: "mcp",
+          command: "inspect",
+          query: args.target,
+          durationMs: Date.now() - started,
+          resultCount: result.sections.length,
+          outputChars: text.length,
+          topIds: [result.target],
+        });
         return {
-          content: [{ type: "text", text: formatInspectionOutput(result) }],
+          content: [{ type: "text", text }],
         };
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await recordUsage({
+          surface: "mcp",
+          command: "inspect",
+          query: args.target,
+          durationMs: Date.now() - started,
+          resultCount: 0,
+          outputChars: 0,
+          topIds: [],
+          error: msg,
+        });
         return {
           isError: true,
           content: [
             {
               type: "text",
-              text: `Failed to inspect "${args.target}": ${err instanceof Error ? err.message : String(err)}`,
+              text: `Failed to inspect "${args.target}": ${msg}`,
             },
           ],
         };
@@ -331,9 +411,26 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       },
     },
     async (args) => {
+      const started = Date.now();
       const result = await engine.findRelated(args.target, args.limit);
+      const text = formatRelatedOutput(result);
+      const totalNeighbors =
+        result.citingPapers.length +
+        result.referencedPapers.length +
+        result.discussions.length +
+        result.similarRepos.length;
+      await recordUsage({
+        surface: "mcp",
+        command: "related",
+        query: args.target,
+        durationMs: Date.now() - started,
+        resultCount: totalNeighbors,
+        outputChars: text.length,
+        topIds: [args.target],
+        warnings: result.warnings,
+      });
       return {
-        content: [{ type: "text", text: formatRelatedOutput(result) }],
+        content: [{ type: "text", text }],
       };
     },
   );

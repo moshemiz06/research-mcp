@@ -26,6 +26,15 @@ import {
 } from "./format.js";
 import { createResearchServer } from "./server.js";
 import type { DomainCategory, RecencyWindow, SortMode, SourceId } from "./types.js";
+import {
+  clearUsageLogs,
+  defaultUsageLogPath,
+  formatUsageStats,
+  readUsageLogs,
+  recordUsage,
+  summarizeUsageLogs,
+  type SourceTelemetryStat,
+} from "./utils/telemetry.js";
 
 interface ParsedArgs {
   positionals: string[];
@@ -60,6 +69,7 @@ const VALUE_FLAGS = new Set([
   "--tags",
   "--project",
   "--origin",
+  "--days",
 ]);
 
 const VALID_DOMAINS = new Set<DomainCategory>(["auto", "ai", "science", "math", "software", "general"]);
@@ -217,6 +227,7 @@ Commands:
   research watch <add|list|rm> [...]     Manage saved topic watches for incremental radar sweeps
   research radar [topic] [--peek]        Show ONLY new unseen items since your last check
   research cache clear                   Clear the shared on-disk response cache
+  research stats [--days 7|30|all]       Show local usage stats, follow-up rates & source reliability
   research save <url-or-id> [note...]    Save & enrich a bookmark/idea (--tag, --project, --no-enrich)
   research saved [query] [options]       Search or list saved bookmarks (alias: bookmarks)
   research unsave <id-or-url>            Remove a saved bookmark
@@ -287,54 +298,143 @@ export async function runCli(argv: string[]): Promise<void> {
     process.exit(1);
   }
 
+  if (cmd === "stats") {
+    if (parsed.flags.has("--clear")) {
+      await clearUsageLogs();
+      console.log(asJson ? JSON.stringify({ cleared: true }) : "Cleared local research usage log.");
+      return;
+    }
+    const rawDays = getVal(parsed, "--days");
+    const sinceDays =
+      rawDays && rawDays.toLowerCase() !== "all"
+        ? parsePositiveInt(rawDays, "--days", 30)
+        : undefined;
+    const windowLabel = sinceDays ? `last ${sinceDays} day(s)` : "all time";
+    const entries = await readUsageLogs({ sinceDays });
+    const summary = summarizeUsageLogs(entries, {
+      logPath: defaultUsageLogPath(),
+      windowLabel,
+    });
+    console.log(asJson ? JSON.stringify(summary, null, 2) : formatUsageStats(summary));
+    return;
+  }
+
+  const toTelemetrySources = (
+    stats?: Array<{ source: string; count: number; durationMs: number; warning?: string }>,
+  ): SourceTelemetryStat[] | undefined =>
+    stats?.map((s) => ({ source: s.source, count: s.count, ms: s.durationMs, warn: s.warning }));
+
   if (cmd === "pulse") {
     const query = parsed.positionals.join(" ").trim();
     if (!query) {
       console.error('Usage: research pulse "<query>" [--domain auto|ai|science|math|software|general] [--recency week|month|any] [--limit 8] [--no-cache] [--json]');
       process.exit(1);
     }
-    const result = await engine.pulse({
-      query,
-      domain: parseDomain(getVal(parsed, "--domain", "-d")),
-      recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
-      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 8),
-      noCache: parsed.flags.has("--no-cache"),
-    });
-    console.log(asJson ? JSON.stringify(result, null, 2) : formatPulseOutput(result));
-    return;
+    const started = Date.now();
+    try {
+      const result = await engine.pulse({
+        query,
+        domain: parseDomain(getVal(parsed, "--domain", "-d")),
+        recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
+        limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 8),
+        noCache: parsed.flags.has("--no-cache"),
+      });
+      const out = asJson ? JSON.stringify(result, null, 2) : formatPulseOutput(result);
+      await recordUsage({
+        surface: "cli",
+        command: "pulse",
+        query,
+        domain: result.resolvedDomain,
+        durationMs: Date.now() - started,
+        cacheHit: result.cacheHit,
+        resultCount: result.clusters.length,
+        outputChars: out.length,
+        topIds: result.clusters.slice(0, 3).map((c) => c.primary.id),
+        sourceStats: toTelemetrySources(result.sourceStats),
+        warnings: result.warnings,
+      });
+      console.log(out);
+      return;
+    } catch (err) {
+      await recordUsage({
+        surface: "cli",
+        command: "pulse",
+        query,
+        durationMs: Date.now() - started,
+        resultCount: 0,
+        outputChars: 0,
+        topIds: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   }
 
   if (cmd === "brief") {
     const query = parsed.positionals.join(" ").trim();
     if (!query) {
-      console.error('Usage: research brief "<query>" [--domain ...] [--inspect-top 3] [--max-chars 12000] [--with-x] [--json]');
+      console.error('Usage: research brief "<query>" [--domain ...] [--inspect-top 3] [--max-chars 14000] [--with-x] [--json]');
       process.exit(1);
     }
     const rawHandles = getVal(parsed, "--x-handles");
-    const result = await engine.brief({
-      query,
-      domain: parseDomain(getVal(parsed, "--domain", "-d")),
-      sources: parseSources(getVal(parsed, "--sources", "-s")),
-      includeX: parsed.flags.has("--with-x"),
-      includeSaved: !parsed.flags.has("--no-saved"),
-      noCache: parsed.flags.has("--no-cache"),
-      recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
-      sort: parseSort(getVal(parsed, "--sort")),
-      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 20),
-      inspectTop: parsePositiveInt(getVal(parsed, "--inspect-top"), "--inspect-top", 3),
-      maxChars: getVal(parsed, "--max-chars")
-        ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 14_000)
-        : undefined,
-      filters: {
-        language: getVal(parsed, "--lang", "--language"),
-        arxivCategory: getVal(parsed, "--cat", "--arxiv-category"),
-        xHandles: rawHandles
-          ? rawHandles.split(",").map((h) => h.trim()).filter(Boolean)
+    const started = Date.now();
+    try {
+      const result = await engine.brief({
+        query,
+        domain: parseDomain(getVal(parsed, "--domain", "-d")),
+        sources: parseSources(getVal(parsed, "--sources", "-s")),
+        includeX: parsed.flags.has("--with-x"),
+        includeSaved: !parsed.flags.has("--no-saved"),
+        noCache: parsed.flags.has("--no-cache"),
+        recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
+        sort: parseSort(getVal(parsed, "--sort")),
+        limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 20),
+        inspectTop: parsePositiveInt(getVal(parsed, "--inspect-top"), "--inspect-top", 3),
+        maxChars: getVal(parsed, "--max-chars")
+          ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 14_000)
           : undefined,
-      },
-    });
-    console.log(asJson ? JSON.stringify(result, null, 2) : formatBriefOutput(result));
-    return;
+        filters: {
+          language: getVal(parsed, "--lang", "--language"),
+          arxivCategory: getVal(parsed, "--cat", "--arxiv-category"),
+          xHandles: rawHandles
+            ? rawHandles.split(",").map((h) => h.trim()).filter(Boolean)
+            : undefined,
+        },
+      });
+      const out = asJson ? JSON.stringify(result, null, 2) : formatBriefOutput(result);
+      const allIds = [
+        ...result.deepDives.map((d) => d.cluster.primary.id),
+        ...result.additionalResults.map((c) => c.primary.id),
+      ];
+      await recordUsage({
+        surface: "cli",
+        command: "brief",
+        query,
+        domain: result.resolvedDomain,
+        durationMs: Date.now() - started,
+        cacheHit: result.cacheHit,
+        resultCount: allIds.length,
+        totalArtifacts: result.totalArtifacts,
+        outputChars: out.length,
+        topIds: allIds.slice(0, 3),
+        sourceStats: toTelemetrySources(result.sourceStats),
+        warnings: result.warnings,
+      });
+      console.log(out);
+      return;
+    } catch (err) {
+      await recordUsage({
+        surface: "cli",
+        command: "brief",
+        query,
+        durationMs: Date.now() - started,
+        resultCount: 0,
+        outputChars: 0,
+        topIds: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   }
 
   if (cmd === "search") {
@@ -344,36 +444,78 @@ export async function runCli(argv: string[]): Promise<void> {
       process.exit(1);
     }
     const rawHandles = getVal(parsed, "--x-handles");
-    const result = await engine.search({
-      query,
-      domain: parseDomain(getVal(parsed, "--domain", "-d")),
-      sources: parseSources(getVal(parsed, "--sources", "-s")),
-      includeX: parsed.flags.has("--with-x"),
-      includeSaved: !parsed.flags.has("--no-saved"),
-      noCache: parsed.flags.has("--no-cache"),
-      recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
-      sort: parseSort(getVal(parsed, "--sort")),
-      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
-      filters: {
-        language: getVal(parsed, "--lang", "--language"),
-        arxivCategory: getVal(parsed, "--cat", "--arxiv-category"),
-        xHandles: rawHandles
-          ? rawHandles.split(",").map((h) => h.trim()).filter(Boolean)
-          : undefined,
-      },
-    });
-    console.log(asJson ? JSON.stringify(result, null, 2) : formatSearchOutput(result));
-    return;
+    const started = Date.now();
+    try {
+      const result = await engine.search({
+        query,
+        domain: parseDomain(getVal(parsed, "--domain", "-d")),
+        sources: parseSources(getVal(parsed, "--sources", "-s")),
+        includeX: parsed.flags.has("--with-x"),
+        includeSaved: !parsed.flags.has("--no-saved"),
+        noCache: parsed.flags.has("--no-cache"),
+        recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
+        sort: parseSort(getVal(parsed, "--sort")),
+        limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
+        filters: {
+          language: getVal(parsed, "--lang", "--language"),
+          arxivCategory: getVal(parsed, "--cat", "--arxiv-category"),
+          xHandles: rawHandles
+            ? rawHandles.split(",").map((h) => h.trim()).filter(Boolean)
+            : undefined,
+        },
+      });
+      const out = asJson ? JSON.stringify(result, null, 2) : formatSearchOutput(result);
+      await recordUsage({
+        surface: "cli",
+        command: "search",
+        query,
+        domain: result.resolvedDomain,
+        durationMs: Date.now() - started,
+        cacheHit: result.cacheHit,
+        resultCount: result.clusters.length,
+        totalArtifacts: result.totalArtifacts,
+        outputChars: out.length,
+        topIds: result.clusters.slice(0, 3).map((c) => c.primary.id),
+        sourceStats: toTelemetrySources(result.sourceStats),
+        warnings: result.sourceStats.filter((s) => s.warning).map((s) => `${s.source}: ${s.warning}`),
+      });
+      console.log(out);
+      return;
+    } catch (err) {
+      await recordUsage({
+        surface: "cli",
+        command: "search",
+        query,
+        durationMs: Date.now() - started,
+        resultCount: 0,
+        outputChars: 0,
+        topIds: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   }
 
   if (cmd === "trending") {
     const topic = parsed.positionals.join(" ").trim() || undefined;
+    const started = Date.now();
     const result = await engine.trending({
       topic,
       domain: parseDomain(getVal(parsed, "--domain", "-d")),
       limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),
     });
-    console.log(asJson ? JSON.stringify(result, null, 2) : formatTrendingOutput(result));
+    const out = asJson ? JSON.stringify(result, null, 2) : formatTrendingOutput(result);
+    await recordUsage({
+      surface: "cli",
+      command: "trending",
+      query: topic ?? "(all)",
+      durationMs: Date.now() - started,
+      resultCount: result.clusters.length,
+      outputChars: out.length,
+      topIds: result.clusters.slice(0, 3).map((c) => c.primary.id),
+      warnings: result.warnings,
+    });
+    console.log(out);
     return;
   }
 
@@ -392,25 +534,59 @@ export async function runCli(argv: string[]): Promise<void> {
         ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 8000)
         : undefined,
     };
-    if (targets.length === 1) {
-      const result = await engine.inspect(targets[0]!, inspectOpts);
-      console.log(asJson ? JSON.stringify(result, null, 2) : formatInspectionOutput(result));
+    const started = Date.now();
+    try {
+      if (targets.length === 1) {
+        const result = await engine.inspect(targets[0]!, inspectOpts);
+        const out = asJson ? JSON.stringify(result, null, 2) : formatInspectionOutput(result);
+        await recordUsage({
+          surface: "cli",
+          command: "inspect",
+          query: targets[0]!,
+          durationMs: Date.now() - started,
+          resultCount: result.sections.length,
+          outputChars: out.length,
+          topIds: [result.target],
+        });
+        console.log(out);
+        return;
+      }
+      const batch = await engine.inspectBatch(targets, inspectOpts);
+      const out = asJson
+        ? JSON.stringify(batch, null, 2)
+        : batch
+            .map((entry) =>
+              entry.inspection
+                ? formatInspectionOutput(entry.inspection)
+                : `# ${entry.target}\n- **Error**: ${entry.error ?? "Failed to inspect target"}`,
+            )
+            .join("\n\n---\n\n");
+      const batchErrors = batch.filter((b) => b.error).map((b) => `${b.target}: ${b.error}`);
+      await recordUsage({
+        surface: "cli",
+        command: "inspect",
+        query: targets.join(" "),
+        durationMs: Date.now() - started,
+        resultCount: batch.filter((b) => b.inspection).length,
+        outputChars: out.length,
+        topIds: targets.slice(0, 5),
+        warnings: batchErrors.length > 0 ? batchErrors : undefined,
+      });
+      console.log(out);
       return;
+    } catch (err) {
+      await recordUsage({
+        surface: "cli",
+        command: "inspect",
+        query: targets.join(" "),
+        durationMs: Date.now() - started,
+        resultCount: 0,
+        outputChars: 0,
+        topIds: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
     }
-    const batch = await engine.inspectBatch(targets, inspectOpts);
-    if (asJson) {
-      console.log(JSON.stringify(batch, null, 2));
-      return;
-    }
-    const rendered = batch
-      .map((entry) =>
-        entry.inspection
-          ? formatInspectionOutput(entry.inspection)
-          : `# ${entry.target}\n- **Error**: ${entry.error ?? "Failed to inspect target"}`,
-      )
-      .join("\n\n---\n\n");
-    console.log(rendered);
-    return;
   }
 
   if (cmd === "related") {
@@ -419,8 +595,25 @@ export async function runCli(argv: string[]): Promise<void> {
       console.error("Usage: research related <id-or-url> [--limit N] [--json]");
       process.exit(1);
     }
+    const started = Date.now();
     const result = await engine.findRelated(target, Number(getVal(parsed, "--limit", "-n") ?? 8));
-    console.log(asJson ? JSON.stringify(result, null, 2) : formatRelatedOutput(result));
+    const out = asJson ? JSON.stringify(result, null, 2) : formatRelatedOutput(result);
+    const totalNeighbors =
+      result.citingPapers.length +
+      result.referencedPapers.length +
+      result.discussions.length +
+      result.similarRepos.length;
+    await recordUsage({
+      surface: "cli",
+      command: "related",
+      query: target,
+      durationMs: Date.now() - started,
+      resultCount: totalNeighbors,
+      outputChars: out.length,
+      topIds: [target],
+      warnings: result.warnings,
+    });
+    console.log(out);
     return;
   }
 

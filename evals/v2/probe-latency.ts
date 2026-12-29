@@ -38,7 +38,7 @@ async function runCliTiming(
     const { stdout } = await execFileAsync(cliBin, args, {
       timeout: timeoutMs,
       maxBuffer: 5 * 1024 * 1024,
-      env: { ...process.env, XDG_CACHE_HOME: isolatedCacheDir },
+      env: { ...process.env, XDG_CACHE_HOME: isolatedCacheDir, RESEARCH_MCP_NO_LOG: "1" },
     });
     return { ms: Date.now() - t0, ok: true, chars: stdout.length, timedOut: false };
   } catch (err) {
