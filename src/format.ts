@@ -356,8 +356,11 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
   }
 
   // Build categorized bird's-eye Landscape Map covering all returned items (beyond just the top 3!)
-  const landscapeLines: string[] = [];
-  if (brief.additionalResults.length > 0) {
+  const headerText = headerLines.join("\n");
+  const landscapeBudget = Math.floor(budget * 0.38);
+  let landscapeText = "";
+
+  if (brief.additionalResults.length > 0 && landscapeBudget > 250) {
     const grouped = new Map<string, ClusteredResult[]>();
     for (const c of allClusters) {
       const cat = landscapeCategory(c);
@@ -366,34 +369,37 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
       grouped.set(cat, list);
     }
     const deepDiveIds = new Set(brief.deepDives.map((d) => d.cluster.primary.id));
-    landscapeLines.push("\n## Landscape Map (Broader Field Overview)");
+    const lines: string[] = ["\n## Landscape Map (Broader Field Overview)"];
+    let used = lines[0]!.length;
+    let shownCount = 0;
+
     for (const cat of LANDSCAPE_BUCKET_ORDER) {
       const items = grouped.get(cat);
       if (!items || items.length === 0) continue;
-      landscapeLines.push(`\n### ${cat} (${items.length})`);
-      for (const c of items.slice(0, 6)) {
+      const catHeader = `\n### ${cat} (${items.length})`;
+      if (used + catHeader.length + 60 > landscapeBudget) break;
+      lines.push(catHeader);
+      used += catHeader.length + 1;
+
+      for (const c of items) {
         const m = formatMetrics(mergeMetrics(c));
         const date = formatDate(c.primary.updatedAt || c.primary.publishedAt);
         const star = deepDiveIds.has(c.primary.id) ? " *(deep-dived below)*" : "";
         const meta = [c.sources.join("+"), date, m || null].filter(Boolean).join(" · ");
-        const blurb = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, 140);
-        landscapeLines.push(
-          `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`,
-        );
+        const blurb = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, 120);
+        const entry = `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`;
+        if (used + entry.length + 45 > landscapeBudget) break;
+        lines.push(entry);
+        used += entry.length + 1;
+        shownCount += 1;
       }
     }
+    const omitted = allClusters.length - shownCount;
+    if (omitted > 0) {
+      lines.push(`\n_(+${omitted} additional item(s) omitted to fit the ${budget.toLocaleString()}-char budget)_`);
+    }
+    landscapeText = lines.join("\n");
   }
-
-  const headerText = headerLines.join("\n");
-  const rawLandscapeText = landscapeLines.join("\n");
-  const landscapeBudget =
-    rawLandscapeText.length > 0
-      ? Math.min(rawLandscapeText.length, Math.floor(budget * 0.36))
-      : 0;
-  const landscapeText =
-    landscapeBudget > 0 && rawLandscapeText.length > landscapeBudget
-      ? `${rawLandscapeText.slice(0, Math.max(0, landscapeBudget - 1)).trimEnd()}…`
-      : rawLandscapeText;
 
   const deepDiveTotalBudget = Math.max(400, budget - headerText.length - landscapeText.length - 40);
   const perDiveBudget = Math.max(

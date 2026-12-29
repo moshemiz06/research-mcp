@@ -2,11 +2,15 @@
 
 # Research CLI & MCP (`research` / `research-mcp`)
 
-A decoupled multi-source research engine with **two thin frontends**:
+A stateless, multi-source research engine with **two thin frontends**:
 1. **`research` CLI** (for coding agents + bash + lightweight skill with zero MCP schema token tax)
 2. **`research-mcp`** (thin stdio MCP server for non-shell chat UIs or sharing a single config block)
 
-Searches across **GitHub**, **Hugging Face** (all-time Papers, Models, Datasets, Spaces, Collections + Daily Papers), **arXiv**, **OpenReview** (with peer reviews & rebuttals), **OpenAlex**, **Europe PMC** (PubMed + bioRxiv + medRxiv), **LessWrong / Alignment Forum**, **Kaggle & Zenodo** datasets, **StackExchange** (MathOverflow, Stats, Physics, StackOverflow), **Hacker News**, **Bluesky**, **npm & crates.io**, optional **GitHub Issues**, plus pluggable **X/Twitter** (`ardia-grok`, `xAI x_search`, X API v2) and **Exa** semantic web search.
+Designed around **two gears (Thinking, Fast and Slow)**:
+- **Fast mode (`research pulse`):** ~1–2s compact reality check across live primary sources for everyday freshness on fast-moving tech, AI, science, and builder topics.
+- **Slow mode (`research brief`):** Categorized bird's-eye **Landscape Map** (~20 items across Papers, Code, Models/Datasets, Blogs, and Talks/Community) **plus** deep dives on the top flagship artifacts.
+
+Searches across **GitHub**, **Hugging Face** (all-time Papers, Models + `config.json`, Datasets, Spaces, Collections + Daily Papers), **arXiv**, **OpenReview** (with peer reviews & rebuttals), **OpenAlex** (+ automatic Crossref fallback), **Europe PMC** (PubMed + bioRxiv + medRxiv), **Engineering Blogs**, **LessWrong / Alignment Forum**, **Kaggle & Zenodo** datasets, **StackExchange**, **YouTube** (talks, demos, chapters & transcripts), **Hacker News**, **Bluesky**, **npm / crates.io / PyPI**, optional **GitHub Issues**, plus pluggable **Reddit**, **X/Twitter** (`ardia-grok`, `xAI x_search`, X API v2), and **Exa** web search.
 
 ## Quickstart
 
@@ -19,18 +23,18 @@ pnpm build
 
 ```bash
 research sources
-research brief "making agents better at orchestration with RL vs skills"
+research pulse "speculative decoding LLM"                          # Fast mode (System 1)
+research brief "local-first CRDT Rust TypeScript"                  # Slow mode (System 2 landscape)
 research search "agent orchestration eval" --with-x
-research trending "agents"
-research inspect github:lins-lab/ms-eval --path eval
-research inspect arxiv:2602.19672 --full
-research inspect pypi:pydantic
+research inspect github:yjs/yjs crates:libsql pypi:sinter          # Batch parallel inspect (1-5 targets)
+research inspect huggingface.co/BAAI/bge-small-en-v1.5 --grep "instruction"
+research inspect github:asg017/sqlite-vec --path examples/simple-python/demo.py
+research inspect https://www.youtube.com/watch?v=jLDyJqAOrmQ
 research related arxiv:2606.08878
-research watch add "agent orchestration"
-research radar
+research cache clear
 ```
 
-Add `--json` to any command for structured JSON output.
+Add `--json` to any command for structured JSON output, or `--no-cache` to bypass the temporary on-disk speed cache.
 
 ### MCP server usage (`research-mcp` or `research mcp`)
 
@@ -48,35 +52,31 @@ Add `--json` to any command for structured JSON output.
 ## Sources & Optional Configuration
 
 **Zero-key sources (active out of the box):**
-- **GitHub** (auto-reuses `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`) + opt-in **`github_issues`**
-- **Hugging Face** (all-time Papers, Models, Datasets, Spaces, Collections + Daily Papers; optional `HF_TOKEN`)
-- **arXiv** (Atom API + optional `--full` HTML text extraction)
-- **OpenReview** (ICLR/NeurIPS/ICML/COLM papers + full peer reviews & author rebuttals on `inspect`)
-- **OpenAlex** (250M+ cross-disciplinary papers & citation graphs; optional free `OPENALEX_API_KEY`)
-- **Europe PMC** (PubMed, PMC, bioRxiv, and medRxiv keyword search + abstracts)
-- **Engineering & Research Blogs (`blogs`)** (11 curated RSS/Atom feeds including Anthropic, OpenAI, DeepMind, HF Blog, Simon Willison, Lil'Log, Hamel Husain, Eugene Yan, Interconnects, Raschka, Cloudflare — 6h local disk cache + extensible via `~/.config/research-mcp/feeds.json`)
+- **GitHub** (auto-reuses `GITHUB_TOKEN`, `GH_TOKEN`, or `gh` CLI) + opt-in **`github_issues`**
+- **Hugging Face** (all-time Papers, Models with `config.json`, Datasets, Spaces, Collections + Daily Papers; optional `HF_TOKEN`)
+- **arXiv** (Atom API + optional `--full` HTML/PDF text extraction)
+- **OpenReview** (ICLR/NeurIPS/ICML/COLM papers + peer reviews & author rebuttals)
+- **OpenAlex + Crossref fallback** (250M+ scholarly papers & citation graphs; optional free `OPENALEX_API_KEY`)
+- **Europe PMC** (PubMed, PMC, bioRxiv, medRxiv)
+- **Engineering & Research Blogs (`blogs`)** (11 curated RSS/Atom feeds — 6h local disk cache + extensible via `~/.config/research-mcp/feeds.json`)
 - **LessWrong / Alignment Forum** (technical search + GraphQL full-post inspection)
-- **Datasets** (Kaggle public datasets API + Zenodo open scientific records)
-- **StackExchange** (domain-routed: MathOverflow/Math SE, Physics/CrossValidated, StackOverflow)
-- **Hacker News** (Algolia search + full discussion thread inspection)
-- **Bluesky** (public ATProto search with facet & embed link extraction)
-- **Packages** (npm & crates.io search + PyPI `pypi:<pkg>` deep inspection)
+- **Datasets** (Kaggle public datasets + Zenodo open scientific records, both with native `inspect`)
+- **StackExchange** (MathOverflow/Math SE, Physics/CrossValidated, StackOverflow)
+- **YouTube** (zero-key search + video descriptions, chapters, linked repos/papers, and best-effort spoken transcripts)
+- **Hacker News** & **Bluesky**
+- **Packages** (npm, crates.io, and PyPI search + native `inspect` with exact version, license, and upstream repo)
 
-**Pluggable X (Twitter) backends (`RESEARCH_MCP_X_PROVIDER=auto|xai|xapi|ardia-grok|ardia|off`):**
-- **Local Ardia Grok (`ardia-grok`, $0):** Automatically detected when `ardia` is installed on the machine. Opt-in per query via `--with-x` / `--sources x` (so default searches stay ~1s fast), or set `RESEARCH_MCP_ENABLE_ARDIA=1` to run on every search. Defaults to `https://x.com/i/grok` (uses your signed-in `x.com` session in Ardia); set `RESEARCH_MCP_GROK_URL=https://grok.com` to use standalone Grok, or `RESEARCH_MCP_X_PROVIDER=ardia` for direct `x.com/search`.
-- **`XAI_API_KEY`:** xAI Responses API `x_search` (pay-per-use, works headless on any machine).
-- **`X_BEARER_TOKEN`:** Official X API v2 recent search.
-
-**Optional extras:** `EXA_API_KEY` (blogs/Substacks), `SEMANTIC_SCHOLAR_API_KEY`.
+**Pluggable backends:**
+- **Reddit:** Automatic when free `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` are set, or opt-in via `--sources reddit` with local Ardia browser.
+- **X (Twitter) (`RESEARCH_MCP_X_PROVIDER=auto|xai|xapi|ardia-grok|ardia|off`):** Local Ardia Grok (`--with-x`, $0), `XAI_API_KEY` (`x_search`), or `X_BEARER_TOKEN` (X API v2).
+- **Optional extras:** `EXA_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`.
 
 ## Development & Evals
 
-See [evals/benchmark-report.md](evals/benchmark-report.md) for blind A/B/C benchmark results (Frontier, Gemini Helium, and GPT-6 Luna — no tools vs. `search_web` vs. `research` CLI) and automated URL verification audits.
+See [evals/v2/report-wave1.md](evals/v2/report-wave1.md) for Eval v2 & v2.1 evidence-grounded benchmarks (plus [evals/benchmark-report.md](evals/benchmark-report.md) for v1).
 
 ```bash
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm eval -- --quick   # 5-query cross-domain relevance check
-pnpm eval              # full 16-query golden relevance suite
 ```

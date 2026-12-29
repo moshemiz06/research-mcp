@@ -435,6 +435,23 @@ describe("regression suite from code review", () => {
     );
     expect(token).toBe("gho_test_token_123");
 
+    // Multi-account hosts.yml must return undefined so we fall back to `gh auth token`
+    const multiAccount = parseGhHostsYamlToken(
+      "github.com:\n    users:\n        alice:\n            oauth_token: gho_alice\n        bob:\n            oauth_token: gho_bob\n    user: bob\n",
+    );
+    expect(multiAccount).toBeUndefined();
+
+    // Long single block with match near end must window around the match instead of truncating it away
+    const longSingleBlock = `${"filler word ".repeat(200)}TARGET_MAGIC_TOKEN is here at the end.`;
+    const windowed = extractMatchingBlocks(longSingleBlock, "TARGET_MAGIC_TOKEN", 250);
+    expect(windowed).toContain("TARGET_MAGIC_TOKEN");
+
+    // Oversized batch inspect (>5 targets) must throw explicitly instead of silently dropping targets
+    const testEngine = new ResearchEngine(new SourceRegistry([]));
+    await expect(
+      testEngine.inspectBatch(["a/1", "a/2", "a/3", "a/4", "a/5", "a/6"]),
+    ).rejects.toThrow("up to 5 targets");
+
     const dir = await mkdtemp(join(tmpdir(), "research-mcp-backoff-"));
     try {
       const backoff = new HostBackoff({ dir: join(dir, "backoff"), enabled: true });

@@ -1452,6 +1452,14 @@ export function extractMatchingBlocks(text: string, grep: string, maxChars: numb
         }
       }
     }
+    if (block.length > maxChars) {
+      const m = re.exec(block);
+      if (m && m.index > Math.floor(maxChars * 0.6)) {
+        const start = Math.max(0, m.index - Math.floor(maxChars * 0.35));
+        const end = Math.min(block.length, start + maxChars - 4);
+        block = `${start > 0 ? "…" : ""}${block.slice(start, end).trim()}${end < block.length ? "…" : ""}`;
+      }
+    }
     outParts.push(block);
     lastIdx = idx;
   }

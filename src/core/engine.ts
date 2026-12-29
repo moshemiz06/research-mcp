@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   AdapterStatus,
   ClusteredResult,
@@ -127,6 +128,22 @@ function runAdapterWithDeadline(
   });
 }
 
+function authCacheScope(): string {
+  const sig = [
+    process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "",
+    process.env.HF_TOKEN || "",
+    process.env.XAI_API_KEY || "",
+    process.env.X_BEARER_TOKEN || "",
+    process.env.EXA_API_KEY || "",
+    process.env.REDDIT_CLIENT_ID || "",
+    process.env.OPENALEX_API_KEY || "",
+    process.env.RESEARCH_MCP_X_PROVIDER || "",
+  ].join("|");
+  return sig.replace(/\|/g, "") === ""
+    ? "default"
+    : createHash("sha256").update(sig).digest("hex").slice(0, 12);
+}
+
 export class ResearchEngine {
   private readonly registry: SourceRegistry;
   private readonly searchCache = new TtlCache<ResearchSearchOutput>({
@@ -186,6 +203,7 @@ export class ResearchEngine {
     const noCache = Boolean(params.noCache);
 
     const cacheKey = JSON.stringify({
+      scope: authCacheScope(),
       q: params.query.trim().toLowerCase(),
       domain,
       sources: params.sources ? [...params.sources].sort() : null,
@@ -418,7 +436,7 @@ export class ResearchEngine {
       noCache?: boolean;
     } = {},
   ): Promise<InspectionResult> {
-    const cacheKey = `${target.trim()}::${options.path ?? ""}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}::${options.clean ?? true}::${options.grep ?? ""}`;
+    const cacheKey = `${authCacheScope()}::${target.trim()}::${options.path ?? ""}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}::${options.clean ?? true}::${options.grep ?? ""}`;
     const load = async (): Promise<InspectionResult> => {
       if (!options.noCache) {
         const diskHit = await this.diskInspectCache.get(cacheKey);
@@ -447,7 +465,12 @@ export class ResearchEngine {
       noCache?: boolean;
     } = {},
   ): Promise<Array<{ target: string; inspection?: InspectionResult; error?: string }>> {
-    const cleaned = targets.map((t) => t.trim()).filter(Boolean).slice(0, 5);
+    const cleaned = targets.map((t) => t.trim()).filter(Boolean);
+    if (cleaned.length > 5) {
+      throw new Error(
+        `Batch inspect supports up to 5 targets per call (got ${cleaned.length}). Split into smaller batches.`,
+      );
+    }
     const totalBudget = options.maxChars ?? Math.min(18_000, cleaned.length * 4500);
     const perTargetChars = Math.max(1200, Math.floor(totalBudget / Math.max(cleaned.length, 1)));
     return Promise.all(

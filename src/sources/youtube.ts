@@ -334,6 +334,26 @@ export async function inspectYouTubeVideo(
   };
 }
 
+function parseRelativePublishedDate(raw?: string, nowMs = Date.now()): string | undefined {
+  if (!raw) return undefined;
+  const match = raw.match(/(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago/i);
+  if (!match?.[1] || !match[2]) return undefined;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount)) return undefined;
+  const unit = match[2].toLowerCase();
+  const unitMs: Record<string, number> = {
+    second: 1000,
+    minute: 60_000,
+    hour: 3_600_000,
+    day: 86_400_000,
+    week: 7 * 86_400_000,
+    month: 30 * 86_400_000,
+    year: 365 * 86_400_000,
+  };
+  const delta = unitMs[unit];
+  return delta ? new Date(nowMs - amount * delta).toISOString() : undefined;
+}
+
 export class YouTubeAdapter implements SourceAdapter {
   readonly id = "youtube" as const;
   readonly name = "YouTube (Talks, Demos & Transcripts)";
@@ -358,8 +378,9 @@ export class YouTubeAdapter implements SourceAdapter {
     try {
       const lexical = toLexicalQuery(query.query, 6) || query.query.trim();
       const params = new URLSearchParams({ search_query: lexical });
-      // YouTube recency upload filter params (sp): week=EgIIAw%3D%3D, month=EgIIBA%3D%3D, year=EgIIBQ%3D%3D
-      if (query.recency === "week") params.set("sp", "EgIIAw==");
+      // YouTube recency upload filter params (sp): day=EgIIAg==, week=EgIIAw==, month=EgIIBA==, year=EgIIBQ==
+      if (query.recency === "day") params.set("sp", "EgIIAg==");
+      else if (query.recency === "week") params.set("sp", "EgIIAw==");
       else if (query.recency === "month") params.set("sp", "EgIIBA==");
       else if (query.recency === "year") params.set("sp", "EgIIBQ==");
 
@@ -390,6 +411,7 @@ export class YouTubeAdapter implements SourceAdapter {
           url,
           summary: truncateText(summary || v.title, 450),
           authors: v.channel ? [v.channel] : [],
+          publishedAt: parseRelativePublishedDate(v.publishedText),
           metrics: {
             // Store views in downloads slot? Better: keep metrics clean using likes/points only if relevant;
             // store views in meta and use a scaled points proxy so popular talks rank cleanly without inflating stars

@@ -30,16 +30,26 @@ let cachedTokenSource: "env" | "gh-cli" | "none" = "none";
 export function parseGhHostsYamlToken(yaml: string): string | undefined {
   const lines = yaml.split(/\r?\n/);
   let inGithub = false;
+  let hostIndent: number | undefined;
+  let hostLevelToken: string | undefined;
   for (const line of lines) {
-    if (/^\S/.test(line)) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const indent = line.match(/^(\s*)/)?.[1]?.length ?? 0;
+    if (indent === 0) {
       inGithub = /^github\.com\s*:/.test(line.trim());
+      hostIndent = undefined;
       continue;
     }
     if (!inGithub) continue;
-    const match = line.match(/^\s+oauth_token\s*:\s*['"]?([^'"#\s]+)['"]?/);
-    if (match?.[1]) return match[1].trim();
+    if (hostIndent === undefined) hostIndent = indent;
+    if (indent === hostIndent) {
+      // Multi-account gh hosts.yml has a `users:` block; fall back to `gh auth token` for the active account
+      if (/^users\s*:/.test(line.trim())) return undefined;
+      const match = line.trim().match(/^oauth_token\s*:\s*['"]?([^'"#\s]+)['"]?/);
+      if (match?.[1]) hostLevelToken = match[1].trim();
+    }
   }
-  return undefined;
+  return hostLevelToken;
 }
 
 async function readGhHostsYamlToken(): Promise<string | undefined> {

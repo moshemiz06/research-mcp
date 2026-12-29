@@ -94,9 +94,9 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
   server.registerTool(
     "research_brief",
     {
-      title: "Single-Call Research Dossier (Search + Auto-Inspect)",
+      title: "Full Research Landscape & Brief (System 2)",
       description:
-        "Fast single-call compound research dossier: runs multi-source search, filters for relevance, automatically deep-inspects the top 2-4 artifacts in parallel (stripping README boilerplate), and returns one compact token-budgeted brief.",
+        "Slow-mode compound research dossier: maps ~20 results grouped by category (Papers, Open-Source Code, Models & Datasets, Blogs, Talks/Community) so you see the full field, then auto-inspects the top 3-4 flagship artifacts in parallel within a token budget.",
       inputSchema: {
         query: z.string().min(1).describe("Topic, technique, benchmark, or problem to research."),
         domain: z.enum(DOMAINS).default("auto").describe("Domain hint (default: auto)."),
@@ -108,9 +108,9 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .describe("Include strictly relevance-gated matches from your saved bookmarks."),
         recency: z.enum(RECENCY).default("any").describe("Recency window."),
         sort: z.enum(SORT_MODES).default("relevance").describe("Ranking mode."),
-        limit: z.number().int().min(3).max(25).default(10).describe("Total clusters to include."),
+        limit: z.number().int().min(3).max(30).default(20).describe("Total clusters to include in the landscape map."),
         inspectTop: z.number().int().min(1).max(5).default(3).describe("Top clusters to deep-inspect."),
-        maxChars: z.number().int().min(1500).max(30000).default(12000).describe("Total character budget."),
+        maxChars: z.number().int().min(1500).max(30000).default(14000).describe("Total character budget."),
         language: z.string().optional().describe("Optional GitHub language filter."),
         arxivCategory: z.string().optional().describe("Optional arXiv category filter."),
         xHandles: z.array(z.string()).optional().describe("Optional X/Twitter handles when X is enabled."),

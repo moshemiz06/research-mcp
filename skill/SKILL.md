@@ -1,6 +1,6 @@
 ---
 name: research
-description: Stateless, live multi-source research via the `research` CLI with two gears — Fast mode (`research pulse`) for quick everyday reality checks on any fast-moving claim, trend, consensus, or tool, and Slow mode (`research brief`) for full categorized landscape mapping and idea sparring.
+description: Stateless, live multi-source research via the `research` CLI for AI, software, science, math, and builder topics. Use Fast mode (`research pulse`, ~1–2s) before relying on memory for any fast-moving tech/science claim, consensus, release, or benchmark, and Slow mode (`research brief`) for full categorized landscape mapping and idea sparring. (Use normal web search for general non-tech news, shopping, or everyday web lookups.)
 ---
 
 # Autonomous Research (`research` CLI)

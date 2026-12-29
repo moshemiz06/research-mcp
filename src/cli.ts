@@ -320,10 +320,10 @@ export async function runCli(argv: string[]): Promise<void> {
       noCache: parsed.flags.has("--no-cache"),
       recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
       sort: parseSort(getVal(parsed, "--sort")),
-      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 10),
+      limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 20),
       inspectTop: parsePositiveInt(getVal(parsed, "--inspect-top"), "--inspect-top", 3),
       maxChars: getVal(parsed, "--max-chars")
-        ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 12_000)
+        ? parsePositiveInt(getVal(parsed, "--max-chars"), "--max-chars", 14_000)
         : undefined,
       filters: {
         language: getVal(parsed, "--lang", "--language"),
@@ -568,8 +568,16 @@ const isDirect =
   process.argv[1]?.endsWith("/research");
 
 if (isDirect) {
-  runCli(process.argv.slice(2)).catch((err) => {
-    console.error("[research] error:", err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+  const rawCmd = process.argv[2]?.replace(/^--/, "");
+  runCli(process.argv.slice(2))
+    .then(() => {
+      // Exit immediately for one-shot CLI commands so timed-out background sockets never stall exit
+      if (rawCmd !== "mcp") {
+        process.exit(0);
+      }
+    })
+    .catch((err) => {
+      console.error("[research] error:", err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
 }
