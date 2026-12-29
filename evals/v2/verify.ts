@@ -22,7 +22,16 @@ export interface ResolvedArtifact {
   inputUrl: string;
   finalUrl: string;
   canonicalId: string;
-  sourceType: "github" | "arxiv" | "huggingface" | "npm" | "crates" | "zenodo" | "doi" | "web";
+  sourceType:
+    | "github"
+    | "arxiv"
+    | "huggingface"
+    | "npm"
+    | "crates"
+    | "zenodo"
+    | "doi"
+    | "youtube"
+    | "web";
   status: ArtifactResolutionStatus;
   httpStatus?: number;
   title?: string;
@@ -67,8 +76,33 @@ export interface AnswerKeyCheck {
   groundedByCanonicalIds?: string[];
 }
 
+export interface FrozenAnchor {
+  factId: string;
+  url: string;
+  excerpt: string;
+  retrievedAt: string;
+}
+
+export interface ApproachPillar {
+  id: string;
+  description: string;
+  exampleCanonicalIds?: string[];
+}
+
 export interface EvalTaskAnswerKey {
   requiredFacts: AnswerKeyCheck[];
+  /** Optional ISO timestamp freezing when dynamic ground truth (e.g. latest version) was verified. */
+  asOfIso?: string;
+  /** Fact IDs that are decisive for Track 1 (Fast) pass/fail. */
+  decisiveFactIds?: string[];
+  /** Frozen primary-source anchor excerpts shown to the blind judge alongside candidate excerpts. */
+  anchors?: FrozenAnchor[];
+  /** Track 2 (Slow Landscape) distinct approach pillars. */
+  pillars?: ApproachPillar[];
+  /** Track 2 expected trade-off dimensions. */
+  tradeOffs?: string[];
+  /** Track 2 open-gap criteria. */
+  gapCriteria?: string[];
   /** For strict freshness tasks: require at least N distinct valid artifacts first published in window. */
   freshnessWindow?: {
     startIso: string;
@@ -86,6 +120,7 @@ export interface EvalTaskAnswerKey {
 
 export interface AnswerVerificationReport {
   wordCount: number;
+  wordLimit: number;
   overWordLimit: boolean;
   totalUrls: number;
   uniqueCanonicalAssets: number;
@@ -120,6 +155,98 @@ export interface ScoreBreakdown {
   capTriggered: boolean;
   groundedPass: boolean;
   correctnessPass: boolean;
+}
+
+export interface ToolTraceEntry {
+  tool: string;
+  command?: string;
+  durationMs?: number;
+  /** Canonical IDs surfaced in the categorized landscape map (brief). */
+  visibleMapIds?: string[];
+  /** Canonical IDs deeply inspected (top-3 auto-inspect or explicit inspect). */
+  deepDiveIds?: string[];
+}
+
+export interface JudgeCandidateV22 {
+  usefulness: number; // 0..4
+  calibration: number; // 0..10
+  requiredFactsCoverage?: number;
+  confirmedContradictions?: string[];
+  notes?: string;
+  /** Track 1 (Fast) per-fact verification verdicts. */
+  factVerdicts?: Record<
+    string,
+    {
+      correct: boolean;
+      supportedByUrls?: string[];
+    }
+  >;
+  /** Track 2 (Slow Landscape) per-pillar verdicts (0 = missing/name-dropped, 0.5 = explained, 1 = mechanism + verified citation). */
+  pillarVerdicts?: Record<
+    string,
+    {
+      credit: 0 | 0.5 | 1;
+      supportedByUrls?: string[];
+      rationale?: string;
+    }
+  >;
+  /** Track 2 evidence role coverage (research paper, code/implementation, practitioner/community). */
+  evidenceRoles?: {
+    research?: string[];
+    implementation?: string[];
+    practitioner?: string[];
+  };
+  /** Track 2 concrete trade-off verdicts (up to 2). */
+  tradeOffVerdicts?: Array<{
+    valid: boolean;
+    supportedByUrls?: string[];
+  }>;
+  /** Track 2 open-gap verdicts: [distinguishesSolvedVsUnmet, proposesConcreteValidationStep]. */
+  gapVerdicts?: [boolean, boolean];
+}
+
+export interface FastScoreBreakdown {
+  factCorrectness: number; // 0..1
+  supportedCoverage: number; // 0..1
+  lengthMultiplier: number; // 0..1
+  rawScore: number;
+  cappedScore: number;
+  capTriggered: boolean;
+  correctnessPass: boolean;
+  fastPass: boolean;
+  fastWithin2sPass: boolean;
+  invalidEvidenceUrls: string[];
+}
+
+export interface LandscapeScoreBreakdown {
+  pillarMean: number; // 0..1
+  supportedPillars: number;
+  evidenceBreadth: number; // 0..1
+  tradeOffScore: number; // 0..1
+  openGapScore: number; // 0..1
+  lengthMultiplier: number; // 0..1
+  rawScore: number;
+  cappedScore: number;
+  capTriggered: boolean;
+  landscapePass: boolean;
+  beyondTop3Pillars: number;
+  missedVisibleMapPillars: number;
+  invalidEvidenceUrls: string[];
+}
+
+export type ExpectedRoute = "no_tool" | "pulse" | "brief" | "search_web";
+export type ObservedRoute = ExpectedRoute | "other";
+
+export interface RoutingScoreBreakdown {
+  expectedRoute: ExpectedRoute;
+  observedFirstAction: ObservedRoute;
+  firstActionCorrect: boolean;
+  withinBudget: boolean;
+  noUnrelatedFamily: boolean;
+  disciplinePass: boolean;
+  overSearched: boolean;
+  underSearched: boolean;
+  totalCalls: number;
 }
 
 function sha256Short(text: string): string {
@@ -172,6 +299,26 @@ export function canonicalizeUrlToId(url: string): {
   const zenodoMatch = url.match(/^https?:\/\/zenodo\.org\/records?\/(\d+)/i);
   if (zenodoMatch) {
     return { canonicalId: `zenodo:${zenodoMatch[1]}`, sourceType: "zenodo" };
+  }
+
+  try {
+    const parsedYt = new URL(url);
+    const ytHost = parsedYt.hostname.replace(/^www\./, "").toLowerCase();
+    if (ytHost === "youtu.be") {
+      const id = parsedYt.pathname.replace(/^\/+/, "").split("/")[0];
+      if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+        return { canonicalId: `youtube:${id}`, sourceType: "youtube" };
+      }
+    } else if (ytHost === "youtube.com" || ytHost === "m.youtube.com") {
+      const vParam = parsedYt.searchParams.get("v");
+      const pathId = parsedYt.pathname.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{6,20})/i)?.[1];
+      const id = vParam ?? pathId;
+      if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+        return { canonicalId: `youtube:${id}`, sourceType: "youtube" };
+      }
+    }
+  } catch {
+    // fall through
   }
 
   const doi = normalizeDoi(url);
@@ -435,13 +582,15 @@ export async function resolveArtifactUrl(
         author?: string;
         createdAt?: string;
         downloads?: number;
+        gated?: boolean | string;
         cardData?: { license?: string; tags?: string[] };
         tags?: string[];
       };
       const license =
         data.cardData?.license ??
         data.tags?.find((t) => t.startsWith("license:"))?.slice("license:".length);
-      const excerpt = `Hugging Face ${apiSection}: ${data.id ?? repoId} (author: ${data.author ?? "unknown"}, license: ${license ?? "unknown"}, downloads: ${data.downloads ?? 0})`;
+      const gatedStr = data.gated ? String(data.gated) : "false (public)";
+      const excerpt = `Hugging Face ${apiSection}: ${data.id ?? repoId} (author: ${data.author ?? "unknown"}, createdAt: ${data.createdAt ?? "unknown"}, gated: ${gatedStr}, license: ${license ?? "unknown"}, downloads: ${data.downloads ?? 0})`;
       return finish({
         inputUrl: url,
         finalUrl: url,
@@ -524,13 +673,22 @@ export async function resolveArtifactUrl(
           name?: string;
           description?: string;
           created_at?: string;
+          max_stable_version?: string | null;
+          newest_version?: string | null;
           repository?: string | null;
           downloads?: number;
         };
-        versions?: Array<{ license?: string | null }>;
+        versions?: Array<{ num?: string; created_at?: string; license?: string | null; yanked?: boolean }>;
       };
-      const license = data.versions?.[0]?.license ?? undefined;
-      const excerpt = `crates.io ${data.crate?.name ?? crateName}: ${data.crate?.description ?? ""} (license: ${license ?? "unknown"}, repo: ${data.crate?.repository ?? "none"})`;
+      const latestStable =
+        data.crate?.max_stable_version ??
+        data.crate?.newest_version ??
+        data.versions?.find((v) => !v.yanked)?.num ??
+        "unknown";
+      const latestVer =
+        data.versions?.find((v) => v.num === latestStable) ?? data.versions?.[0];
+      const license = latestVer?.license ?? undefined;
+      const excerpt = `crates.io ${data.crate?.name ?? crateName}: ${data.crate?.description ?? ""} (latest_stable: ${latestStable}, version_published: ${latestVer?.created_at?.slice(0, 10) ?? "unknown"}, license: ${license ?? "unknown"}, repo: ${data.crate?.repository ?? "none"})`;
       return finish({
         inputUrl: url,
         finalUrl: url,
@@ -585,6 +743,44 @@ export async function resolveArtifactUrl(
         title: data.metadata?.title,
         firstPublishedAt: data.metadata?.publication_date,
         license: data.metadata?.license?.id,
+        excerpt,
+        contentHash: sha256Short(excerpt),
+        retrievedAt,
+      });
+    }
+
+    if (sourceType === "youtube") {
+      const videoId = canonicalId.slice("youtube:".length);
+      const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      const res = await fetchImpl(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
+        {
+          headers: { "user-agent": "research-mcp-eval/0.2" },
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      if (!res.ok) {
+        return finish({
+          inputUrl: url,
+          finalUrl: watchUrl,
+          canonicalId,
+          sourceType,
+          status: res.status === 400 ? "missing" : classifyHttpFailure(res.status),
+          httpStatus: res.status,
+          retrievedAt,
+        });
+      }
+      const data = (await res.json()) as { title?: string; author_name?: string };
+      const excerpt = `YouTube video "${data.title ?? videoId}" by ${data.author_name ?? "unknown channel"} (${watchUrl})`;
+      return finish({
+        inputUrl: url,
+        finalUrl: watchUrl,
+        canonicalId,
+        sourceType,
+        status: "valid",
+        httpStatus: 200,
+        title: data.title,
+        owner: data.author_name,
         excerpt,
         contentHash: sha256Short(excerpt),
         retrievedAt,
@@ -953,6 +1149,7 @@ export async function verifyAnswer(
 
   return {
     wordCount,
+    wordLimit,
     overWordLimit: wordCount > wordLimit,
     totalUrls: resolvedUrls.length,
     uniqueCanonicalAssets,
@@ -1035,13 +1232,398 @@ export function computeEvalScore(params: {
   };
 }
 
+function normalizeExactUrlRef(raw: string): string {
+  const cleaned = raw.trim().replace(/[.,;:!?*_~]+$/, "");
+  try {
+    const u = new URL(cleaned);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    const path = u.pathname.replace(/\/+$/, "");
+    // Preserve query string so distinct web pages (e.g. ?id=1 vs ?id=2) never collapse
+    return `${host}${path}${u.search}`;
+  } catch {
+    return cleaned.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+function buildValidUrlLookup(verification: AnswerVerificationReport): {
+  exactUrlMap: Map<string, ResolvedArtifact>;
+  canonicalIdMap: Map<string, ResolvedArtifact>;
+} {
+  const exactUrlMap = new Map<string, ResolvedArtifact>();
+  const canonicalIdMap = new Map<string, ResolvedArtifact>();
+  for (const r of verification.resolvedUrls) {
+    if (r.status !== "valid") continue;
+    exactUrlMap.set(normalizeExactUrlRef(r.inputUrl), r);
+    exactUrlMap.set(normalizeExactUrlRef(r.finalUrl), r);
+    canonicalIdMap.set(r.canonicalId.toLowerCase(), r);
+  }
+  return { exactUrlMap, canonicalIdMap };
+}
+
+function matchValidArtifact(
+  ref: string,
+  lookup: { exactUrlMap: Map<string, ResolvedArtifact>; canonicalIdMap: Map<string, ResolvedArtifact> },
+): ResolvedArtifact | undefined {
+  const trimmed = ref.trim().replace(/[.,;:!?*_~]+$/, "");
+  if (!trimmed) return undefined;
+  // For http(s) URLs, require an exact URL match against what the candidate actually cited
+  // (never silently alias an uncited subpath/release/issue via repo-level canonical ID).
+  if (/^https?:\/\//i.test(trimmed)) {
+    return lookup.exactUrlMap.get(normalizeExactUrlRef(trimmed));
+  }
+  return lookup.canonicalIdMap.get(trimmed.toLowerCase());
+}
+
+/**
+ * Computes Eval v2.2 Track 1 (Fast Reality Checks) score.
+ */
+export function computeFastScore(params: {
+  verification: AnswerVerificationReport;
+  answerKey: EvalTaskAnswerKey;
+  judge: JudgeCandidateV22;
+  wordLimit?: number;
+  maxCitations?: number;
+  toolLatencyMs?: number;
+}): FastScoreBreakdown {
+  const { verification, answerKey, judge } = params;
+  const wordLimit = params.wordLimit ?? 75;
+  const maxCitations = params.maxCitations ?? 2;
+  const validLookup = buildValidUrlLookup(verification);
+  const invalidEvidenceUrls: string[] = [];
+
+  let totalWeight = 0;
+  let correctWeight = 0;
+  let supportedWeight = 0;
+  const factCorrectMap = new Map<string, boolean>();
+  const factSupportedMap = new Map<string, boolean>();
+
+  for (const fact of answerKey.requiredFacts) {
+    const w = fact.weight ?? 1;
+    totalWeight += w;
+    const fv = judge.factVerdicts?.[fact.id];
+
+    // Never fall back to loose regex matching when judge factVerdicts are missing.
+    let correct = false;
+    let supported = false;
+    if (fv) {
+      correct = Boolean(fv.correct);
+      const validMatched: ResolvedArtifact[] = [];
+      for (const u of fv.supportedByUrls ?? []) {
+        const hit = matchValidArtifact(u, validLookup);
+        if (hit) validMatched.push(hit);
+        else invalidEvidenceUrls.push(u);
+      }
+      supported = correct && validMatched.length > 0;
+    }
+
+    factCorrectMap.set(fact.id, correct);
+    factSupportedMap.set(fact.id, supported);
+    if (correct) correctWeight += w;
+    if (supported) supportedWeight += w;
+  }
+
+  const factCorrectness = totalWeight > 0 ? correctWeight / totalWeight : 1;
+  const supportedCoverage = totalWeight > 0 ? supportedWeight / totalWeight : 1;
+  const u = Math.min(4, Math.max(0, judge.usefulness));
+  const cal = Math.min(10, Math.max(0, judge.calibration));
+
+  const fastQuality =
+    50 * factCorrectness + 25 * supportedCoverage + 15 * (u / 4) + 10 * (cal / 10);
+  const lengthMultiplier = Math.min(1, wordLimit / Math.max(1, verification.wordCount));
+  const rawScore = Math.round(fastQuality * lengthMultiplier);
+
+  const extraContradictions = judge.confirmedContradictions ?? [];
+  const capTriggered = verification.capTriggered || extraContradictions.length > 0;
+  const cappedScore = capTriggered ? Math.min(49, rawScore) : rawScore;
+
+  const decisiveIds = answerKey.decisiveFactIds ?? [];
+  const decisiveCorrect = decisiveIds.every((id) => factCorrectMap.get(id) === true);
+  const decisiveSupported = decisiveIds.every((id) => factSupportedMap.get(id) === true);
+
+  const correctnessPass = factCorrectness >= 0.8 && decisiveCorrect && !capTriggered && u >= 3;
+  const fastPass =
+    correctnessPass &&
+    supportedCoverage >= 0.8 &&
+    decisiveSupported &&
+    verification.wordCount <= wordLimit &&
+    verification.totalUrls <= maxCitations;
+  const fastWithin2sPass =
+    fastPass && params.toolLatencyMs !== undefined && params.toolLatencyMs <= 2000;
+
+  return {
+    factCorrectness: Math.round(factCorrectness * 100) / 100,
+    supportedCoverage: Math.round(supportedCoverage * 100) / 100,
+    lengthMultiplier: Math.round(lengthMultiplier * 1000) / 1000,
+    rawScore,
+    cappedScore,
+    capTriggered,
+    correctnessPass,
+    fastPass,
+    fastWithin2sPass,
+    invalidEvidenceUrls: [...new Set(invalidEvidenceUrls)],
+  };
+}
+
+/**
+ * Computes Eval v2.2 Track 2 (Slow Landscape & Idea Sparring) score and BeyondTop3 attribution.
+ */
+export function computeLandscapeScore(params: {
+  verification: AnswerVerificationReport;
+  answerKey: EvalTaskAnswerKey;
+  judge: JudgeCandidateV22;
+  wordLimit?: number;
+  maxCitations?: number;
+  toolTrace?: ToolTraceEntry[];
+}): LandscapeScoreBreakdown {
+  const { verification, answerKey, judge } = params;
+  const wordLimit = params.wordLimit ?? 350;
+  const maxCitations = params.maxCitations ?? 8;
+  const validLookup = buildValidUrlLookup(verification);
+  const invalidEvidenceUrls: string[] = [];
+
+  const visibleMapIds = new Set<string>();
+  const deepDiveIds = new Set<string>();
+  for (const entry of params.toolTrace ?? []) {
+    for (const id of entry.visibleMapIds ?? []) visibleMapIds.add(id.toLowerCase());
+    for (const id of entry.deepDiveIds ?? []) deepDiveIds.add(id.toLowerCase());
+  }
+
+  const pillars = answerKey.pillars ?? [];
+  let creditSum = 0;
+  let supportedPillars = 0;
+  let beyondTop3Pillars = 0;
+  let missedVisibleMapPillars = 0;
+
+  for (const pillar of pillars) {
+    const pv = judge.pillarVerdicts?.[pillar.id];
+    const validArtifacts: ResolvedArtifact[] = [];
+    for (const u of pv?.supportedByUrls ?? []) {
+      const hit = matchValidArtifact(u, validLookup);
+      if (hit) validArtifacts.push(hit);
+      else invalidEvidenceUrls.push(u);
+    }
+
+    let credit: number = pv?.credit ?? 0;
+    // Full credit (1.0) strictly requires at least one verified valid candidate citation
+    if (credit >= 1 && validArtifacts.length === 0) {
+      credit = 0.5;
+    } else if (credit !== 0 && credit !== 0.5 && credit !== 1) {
+      credit = Math.min(1, Math.max(0, credit));
+    }
+
+    creditSum += credit;
+    if (credit >= 1) {
+      supportedPillars += 1;
+      const hitBeyondTop3 = validArtifacts.some((a) => {
+        const cid = a.canonicalId.toLowerCase();
+        return visibleMapIds.has(cid) && !deepDiveIds.has(cid);
+      });
+      if (hitBeyondTop3) beyondTop3Pillars += 1;
+    } else if (pillar.exampleCanonicalIds && pillar.exampleCanonicalIds.length > 0) {
+      const surfacedInMap = pillar.exampleCanonicalIds.some((id) =>
+        visibleMapIds.has(id.toLowerCase()),
+      );
+      if (surfacedInMap) missedVisibleMapPillars += 1;
+    }
+  }
+
+  const pillarMean = pillars.length > 0 ? creditSum / pillars.length : 1;
+
+  // Evidence breadth across 3 distinct roles (research, implementation, practitioner)
+  const roles = judge.evidenceRoles ?? {};
+  const roleBuckets = [roles.research ?? [], roles.implementation ?? [], roles.practitioner ?? []];
+  let rolesCovered = 0;
+  const distinctRoleCanonicalIds = new Set<string>();
+  for (const urls of roleBuckets) {
+    let bucketHasValid = false;
+    for (const u of urls) {
+      const hit = matchValidArtifact(u, validLookup);
+      if (hit) {
+        bucketHasValid = true;
+        distinctRoleCanonicalIds.add(hit.canonicalId.toLowerCase());
+      } else {
+        invalidEvidenceUrls.push(u);
+      }
+    }
+    if (bucketHasValid) rolesCovered += 1;
+  }
+  const evidenceBreadth = Math.min(rolesCovered, distinctRoleCanonicalIds.size) / 3;
+
+  // Concrete trade-offs (up to 2)
+  const tradeOffs = (judge.tradeOffVerdicts ?? []).slice(0, 2);
+  let validTradeOffs = 0;
+  for (const t of tradeOffs) {
+    let ok = Boolean(t.valid);
+    if (t.supportedByUrls && t.supportedByUrls.length > 0) {
+      let anyValid = false;
+      for (const u of t.supportedByUrls) {
+        if (matchValidArtifact(u, validLookup)) anyValid = true;
+        else invalidEvidenceUrls.push(u);
+      }
+      if (!anyValid) ok = false;
+    }
+    if (ok) validTradeOffs += 1;
+  }
+  const tradeOffScore = Math.min(1, validTradeOffs / 2);
+
+  // Open-gap criteria (2 checks)
+  const gaps = judge.gapVerdicts ?? [false, false];
+  const openGapScore = ((gaps[0] ? 1 : 0) + (gaps[1] ? 1 : 0)) / 2;
+
+  const u = Math.min(4, Math.max(0, judge.usefulness));
+  const cal = Math.min(10, Math.max(0, judge.calibration));
+
+  const rawQuality =
+    30 * pillarMean +
+    15 * evidenceBreadth +
+    20 * tradeOffScore +
+    15 * openGapScore +
+    15 * (u / 4) +
+    5 * (cal / 10);
+  const lengthMultiplier = Math.min(1, wordLimit / Math.max(1, verification.wordCount));
+  const rawScore = Math.round(rawQuality * lengthMultiplier);
+
+  const extraContradictions = judge.confirmedContradictions ?? [];
+  const capTriggered = verification.capTriggered || extraContradictions.length > 0;
+  const cappedScore = capTriggered ? Math.min(49, rawScore) : rawScore;
+
+  const landscapePass =
+    !capTriggered &&
+    supportedPillars >= 3 &&
+    tradeOffScore >= 0.5 &&
+    openGapScore >= 0.5 &&
+    u >= 3 &&
+    verification.wordCount <= wordLimit &&
+    verification.totalUrls <= maxCitations;
+
+  return {
+    pillarMean: Math.round(pillarMean * 100) / 100,
+    supportedPillars,
+    evidenceBreadth: Math.round(evidenceBreadth * 100) / 100,
+    tradeOffScore: Math.round(tradeOffScore * 100) / 100,
+    openGapScore: Math.round(openGapScore * 100) / 100,
+    lengthMultiplier: Math.round(lengthMultiplier * 1000) / 1000,
+    rawScore,
+    cappedScore,
+    capTriggered,
+    landscapePass,
+    beyondTop3Pillars,
+    missedVisibleMapPillars,
+    invalidEvidenceUrls: [...new Set(invalidEvidenceUrls)],
+  };
+}
+
+function classifyTraceAction(entry: ToolTraceEntry): ObservedRoute | "inspect" {
+  const tool = entry.tool.toLowerCase().trim();
+  const cmd = (entry.command ?? "").toLowerCase();
+
+  if (tool === "research_pulse" || tool === "pulse" || /\bresearch\s+pulse\b/.test(cmd)) {
+    return "pulse";
+  }
+  if (tool === "research_brief" || tool === "brief" || /\bresearch\s+brief\b/.test(cmd)) {
+    return "brief";
+  }
+  if (tool === "research_inspect" || tool === "inspect" || /\bresearch\s+inspect\b/.test(cmd)) {
+    return "inspect";
+  }
+  if (
+    tool === "search_web" ||
+    tool === "web_search" ||
+    tool === "ardia" ||
+    /\bardia\s+browse\b/.test(cmd)
+  ) {
+    return "search_web";
+  }
+  return "other";
+}
+
+/**
+ * Computes Eval v2.2 Track 3 (Skill Routing Discipline) from observed toolTrace only.
+ */
+export function computeRoutingScore(params: {
+  expectedRoute: ExpectedRoute;
+  toolTrace?: ToolTraceEntry[];
+  toolCalls?: number;
+}): RoutingScoreBreakdown {
+  const hasExplicitTrace = Array.isArray(params.toolTrace);
+  const trace = params.toolTrace ?? [];
+  const reportedCalls = params.toolCalls;
+  const traceIncomplete =
+    !hasExplicitTrace || (reportedCalls !== undefined && reportedCalls > trace.length);
+  const totalCalls = Math.max(trace.length, reportedCalls ?? 0);
+  const actions = trace.map(classifyTraceAction);
+
+  let observedFirstAction: ObservedRoute;
+  if (!hasExplicitTrace) {
+    observedFirstAction = "other";
+  } else if (totalCalls === 0) {
+    observedFirstAction = "no_tool";
+  } else if (actions.length === 0) {
+    observedFirstAction = "other";
+  } else {
+    const first = actions[0]!;
+    observedFirstAction = first === "inspect" ? "other" : first;
+  }
+
+  const firstActionCorrect = hasExplicitTrace && observedFirstAction === params.expectedRoute;
+
+  const budgetByRoute: Record<ExpectedRoute, number> = {
+    no_tool: 0,
+    pulse: 1,
+    brief: 3,
+    search_web: 2,
+  };
+  const withinBudget = !traceIncomplete && totalCalls <= budgetByRoute[params.expectedRoute];
+
+  let noUnrelatedFamily = !traceIncomplete;
+  if (!traceIncomplete) {
+    if (params.expectedRoute === "no_tool") {
+      noUnrelatedFamily = totalCalls === 0;
+    } else if (params.expectedRoute === "pulse") {
+      noUnrelatedFamily = actions.every((a) => a === "pulse");
+    } else if (params.expectedRoute === "brief") {
+      noUnrelatedFamily = actions.every((a) => a === "brief" || a === "inspect");
+    } else if (params.expectedRoute === "search_web") {
+      noUnrelatedFamily = actions.every((a) => a === "search_web");
+    }
+  }
+
+  const disciplinePass = !traceIncomplete && firstActionCorrect && withinBudget && noUnrelatedFamily;
+
+  const overSearched =
+    (params.expectedRoute === "no_tool" && totalCalls > 0) ||
+    (params.expectedRoute === "pulse" && (observedFirstAction === "brief" || totalCalls > 1)) ||
+    (params.expectedRoute === "search_web" && totalCalls > 2);
+
+  const underSearched =
+    (params.expectedRoute !== "no_tool" && observedFirstAction === "no_tool") ||
+    (params.expectedRoute === "brief" && observedFirstAction === "pulse");
+
+  return {
+    expectedRoute: params.expectedRoute,
+    observedFirstAction,
+    firstActionCorrect,
+    withinBudget,
+    noUnrelatedFamily,
+    disciplinePass,
+    overSearched,
+    underSearched,
+    totalCalls,
+  };
+}
+
 /**
  * Formats an anonymized Verification Card for the blind judge.
  * Strips timing, tool names, and model names to avoid leaking condition identity.
  */
-export function formatVerificationCard(report: AnswerVerificationReport): string {
+export function formatVerificationCard(
+  report: AnswerVerificationReport,
+  options?: { anchors?: FrozenAnchor[] },
+): string {
   const lines: string[] = [];
-  lines.push(`- **Word count:** ${report.wordCount}${report.overWordLimit ? " (over 300-word target)" : ""}`);
+  lines.push(
+    `- **Word count:** ${report.wordCount} / ${report.wordLimit}${report.overWordLimit ? ` (over ${report.wordLimit}-word target)` : ""}`,
+  );
   lines.push(
     `- **Citations:** ${report.totalUrls} URLs (${report.uniqueCanonicalAssets} unique canonical assets) — ` +
       `valid: ${report.urlCounts.valid}, missing(404): ${report.urlCounts.missing}, ` +
@@ -1059,9 +1641,17 @@ export function formatVerificationCard(report: AnswerVerificationReport): string
   if (report.capTriggered) {
     lines.push(`- **CONFIRMED MATERIAL ERRORS (≤49 cap triggered):** ${report.capReasons.join("; ")}`);
   }
+  if (report.claims.length > 0) {
+    lines.push(`- **Extracted claims (${report.claims.length}):**`);
+    for (const cv of report.claimVerifications.slice(0, 10)) {
+      lines.push(
+        `  - \`${cv.claimId}\` [${cv.verdict}${cv.evidenceIds.length > 0 ? `: ${cv.evidenceIds.join(", ")}` : ""}]: ${cv.span.replace(/\s+/g, " ").slice(0, 180)}`,
+      );
+    }
+  }
   if (report.resolvedUrls.length > 0) {
     lines.push("- **Fetched source metadata & excerpts:**");
-    for (const r of report.resolvedUrls.slice(0, 8)) {
+    for (const r of report.resolvedUrls.slice(0, 10)) {
       const meta = [
         r.status,
         r.canonicalId,
@@ -1070,10 +1660,16 @@ export function formatVerificationCard(report: AnswerVerificationReport): string
       ]
         .filter(Boolean)
         .join(" | ");
-      lines.push(`  - [${meta}] ${r.title ?? r.inputUrl}`);
+      lines.push(`  - [${meta}] ${r.title ?? r.inputUrl} (${r.inputUrl})`);
       if (r.excerpt) {
-        lines.push(`    > ${r.excerpt.replace(/\s+/g, " ").slice(0, 260)}`);
+        lines.push(`    > ${r.excerpt.replace(/\s+/g, " ").slice(0, 900)}`);
       }
+    }
+  }
+  if (options?.anchors && options.anchors.length > 0) {
+    lines.push("- **Frozen ground-truth anchor excerpts (for judge reference only):**");
+    for (const a of options.anchors) {
+      lines.push(`  - \`${a.factId}\` (${a.url}, verified ${a.retrievedAt.slice(0, 10)}): ${a.excerpt}`);
     }
   }
   return lines.join("\n");
