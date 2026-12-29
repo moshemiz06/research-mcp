@@ -1,23 +1,32 @@
 ---
 name: research
-description: Stateless, live multi-source research via the `research` CLI for AI, software, science, math, and builder topics. Use Fast mode (`research pulse`, ~1–2s) before relying on memory for any fast-moving tech/science claim, consensus, release, or benchmark, and Slow mode (`research brief`) for full categorized landscape mapping and idea sparring. (Use normal web search for general non-tech news, shopping, or everyday web lookups.)
+description: Search live primary sources (GitHub, arXiv, Hugging Face, packages, engineering blogs, talks, and technical discussions) via the `research` CLI so you stay up to date and deeply informed instead of guessing from stale training data. Use `research pulse` (~1s) for quick checks on current versions, releases, models, papers, benchmarks, or fast-moving claims. Use `research brief` when exploring a technical or scientific area, comparing competing approaches and trade-offs, or brainstorming a project to see what already exists and what gaps remain. Skip it for timeless fundamentals you already know or everyday general-web lookups (news, shopping, sports, weather).
 ---
 
-# Autonomous Research (`research` CLI)
+# Live Technical & Scientific Research (`research` CLI)
 
-Use the `research` CLI in **two gears** (Thinking, Fast and Slow):
+Choose the right gear for the question before calling any tool:
 
-1. **Fast Mode — `research pulse "<query>"` (System 1, ~1s)**
-   - Use during normal everyday conversations whenever you're about to rely on a fact, consensus, trend, benchmark, release, library, or scientific finding that moves quickly or might have changed.
-   - Returns a tight, compact snapshot of top live hits with zero bloat — keeps you effortlessly current without slowing down the conversation.
+| Situation | What to do |
+| --- | --- |
+| Timeless concepts, basic algorithms, or local code you already have | **No tool** — answer directly |
+| Current version, release, model availability, paper claim, or fast-moving tech/science fact | **`research pulse "<query>"`** (~1s, 1 call) |
+| Exploring a space, comparing approaches, weighing trade-offs, or brainstorming a project | **`research brief "<query>"`** (full landscape map + deep dives) |
+| Verifying specific repos, papers, packages, videos, or models you already have IDs/URLs for | **`research inspect <id1> [id2 ...]`** (batch up to 5 in 1 call) |
+| General non-technical web lookups (everyday news, sports, shopping, weather, local info) | **Normal web search / browser** — don't use `research` |
 
-2. **Slow Mode — `research brief "<query>"` (System 2, Full Landscape + Deep Dives)**
-   - Use whenever the user pitches a new idea, asks what exists in a space, weighs an architectural trade-off, or explores a technical/scientific topic deeply.
-   - Returns a **categorized bird's-eye Landscape Map** (~20 items across Papers, Open-Source Code & Packages, Models & Datasets, Engineering Blogs, and Talks/Videos/Community Discussions) **plus** deep dives on the top flagship pieces.
-   - **Don't stop at "top 3":** Read the whole Landscape Map first so you understand the broader field and competing approaches, then synthesize:
-     - What the overall landscape looks like (main schools of thought & key ecosystems)
-     - What is already well-solved vs. where builders report real trade-offs or limitations
-     - What genuine open gaps remain for what the user wants to build
+## 1. Fast Mode — `research pulse "<query>"` (~1s)
+
+- Use whenever you're about to rely on memory for something that could have changed: latest crate/npm/PyPI versions, whether a model or repo actually exists, what a recent paper really reports, or whether an old paper is circulating as "new".
+- Usually **1 call** is enough (only follow up with `research inspect` if a key number or caveat isn't in the snapshot).
+
+## 2. Slow Mode — `research brief "<query>"` (Full Landscape)
+
+- Returns a **categorized map of ~20 live results** (Papers, Open-Source Code & Packages, Models & Datasets, Engineering Blogs, Talks & Community Discussions) **plus** deep dives on the top flagship pieces.
+- **Read the whole map, not just the top 3:** Scan all categories so you see competing schools of thought and ecosystems, then step back and give the user:
+  1. **The overall landscape** — the main competing approaches, not just the top 3 links.
+  2. **Reality check & trade-offs** — what is already solved vs. where real-world limits, bottlenecks, or criticisms show up.
+  3. **What's still open** — genuine gaps worth building on or validating next.
 
 ## Commands
 
@@ -28,12 +37,14 @@ research search "<query>" [--domain ...] [--recency week|month|year|any] [--sort
 research inspect <id-or-url> [id2 ...] [--path dir/or/file] [--grep pattern] [--full] [--max-chars 12000] [--no-cache]
 research related <id-or-url> [--limit 8]
 research trending [topic] [--limit 12]
+research cache clear
 research sources
 ```
 
-## Follow-Up Tactics (Aim for 1–3 Total Calls)
+## Sources & Follow-Up Tactics (Aim for 1–3 Total Calls)
 
-- **Batch inspect in 1 call:** Pass up to 5 targets to `research inspect id1 id2 id3` in parallel (supports GitHub repos/issues, arXiv/PDFs, HF models with `config.json`, `crates:`, `npm:`, `pypi:`, `youtube:` with descriptions/transcripts, `zenodo:`, `kaggle:`, `reddit:`, LessWrong, and HN).
-- **Cut through huge docs with `--grep`:** On long READMEs, model cards, or papers, pass `--grep "install|usage|limitation"` to pull only matching sections and table rows.
-- **Check reality & trade-offs:** Use `--sources github_issues`, HN/Reddit/LessWrong discussions, or `research related` to check caveats, criticisms, and open issues before recommending a tool.
-- **Stay stateless by default:** Pull fresh live primary sources rather than relying on stale summaries.
+- **Active by default (zero keys):** GitHub, Hugging Face (all-time Papers, Models + `config.json`, Datasets, Spaces, Collections), arXiv, OpenReview (with peer reviews), OpenAlex (+ Crossref fallback), Europe PMC (PubMed + bioRxiv + medRxiv), curated Engineering & AI Blogs, LessWrong / Alignment Forum, Kaggle & Zenodo datasets, StackExchange, YouTube (talks, chapters & transcripts), Hacker News, Bluesky, and npm / crates.io / PyPI.
+- **Opt-in when community debate or issues matter:** `--with-x` (X/Twitter), `--sources reddit`, `--sources github_issues`.
+- **Batch inspect:** Pass up to 5 targets to `research inspect id1 id2 id3` in one call.
+- **Filter huge docs:** Use `--grep "install|benchmark|limitation"` on long READMEs, model cards, or papers to pull only matching sections and table rows.
+- **Check dates & exact claims:** Distinguish original publication dates from recent revisions, and verify exact numbers/licenses directly from primary sources.
