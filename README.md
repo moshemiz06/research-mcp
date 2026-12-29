@@ -7,8 +7,8 @@ A stateless, multi-source research engine with **two thin frontends**:
 2. **`research-mcp`** (thin stdio MCP server for non-shell chat UIs or sharing a single config block)
 
 Designed around **two gears (Thinking, Fast and Slow)**:
-- **Fast mode (`research pulse`):** ~1–2s compact reality check across live primary sources for everyday freshness on fast-moving tech, AI, science, and builder topics.
-- **Slow mode (`research brief`):** Categorized bird's-eye **Landscape Map** (~20 items across Papers, Code, Models/Datasets, Blogs, and Talks/Community) **plus** deep dives on the top flagship artifacts.
+- **Fast mode (`research pulse`):** ~0.7s compact reality check across live primary sources for everyday freshness on versions, releases, models, papers, and fast-moving claims.
+- **Slow mode (`research brief`):** Categorized bird's-eye **Landscape Map** (~20 items balanced across Papers, Code, Models/Datasets, Blogs, and Talks/Community) **plus** deep dives on the top flagship artifacts.
 
 Searches across **GitHub**, **Hugging Face** (all-time Papers, Models + `config.json`, Datasets, Spaces, Collections + Daily Papers), **arXiv**, **OpenReview** (with peer reviews & rebuttals), **OpenAlex** (+ automatic Crossref fallback), **Europe PMC** (PubMed + bioRxiv + medRxiv), **Engineering Blogs**, **LessWrong / Alignment Forum**, **Kaggle & Zenodo** datasets, **StackExchange**, **YouTube** (talks, demos, chapters & transcripts), **Hacker News**, **Bluesky**, **npm / crates.io / PyPI**, optional **GitHub Issues**, plus pluggable **Reddit**, **X/Twitter** (`ardia-grok`, `xAI x_search`, X API v2), and **Exa** web search.
 
@@ -31,10 +31,11 @@ research inspect huggingface.co/BAAI/bge-small-en-v1.5 --grep "instruction"
 research inspect github:asg017/sqlite-vec --path examples/simple-python/demo.py
 research inspect https://www.youtube.com/watch?v=jLDyJqAOrmQ
 research related arxiv:2606.08878
+research stats --days 7                                            # Local usage stats & source reliability
 research cache clear
 ```
 
-Add `--json` to any command for structured JSON output, or `--no-cache` to bypass the temporary on-disk speed cache.
+Add `--json` to any command for structured JSON output, or `--no-cache` to bypass the temporary on-disk speed cache. Every CLI and MCP call also appends a lightweight local log entry to `~/.local/state/research-mcp/usage.jsonl` (100% local, never sent anywhere; disable with `RESEARCH_MCP_NO_LOG=1` or clear with `research stats --clear`).
 
 ### MCP server usage (`research-mcp` or `research mcp`)
 
@@ -73,7 +74,7 @@ Add `--json` to any command for structured JSON output, or `--no-cache` to bypas
 
 ## Development & Evals
 
-See [evals/v2/report-wave1.md](evals/v2/report-wave1.md) for Eval v2 & v2.1 evidence-grounded benchmarks (plus [evals/benchmark-report.md](evals/benchmark-report.md) for v1).
+See [evals/v2/report-v22.md](evals/v2/report-v22.md) for the Eval v2.2 Fast/Slow/Routing benchmark and before/after optimizations, [evals/v2/report-wave1.md](evals/v2/report-wave1.md) for Eval v2 & v2.1, and [evals/benchmark-report.md](evals/benchmark-report.md) for v1.
 
 ```bash
 pnpm typecheck
