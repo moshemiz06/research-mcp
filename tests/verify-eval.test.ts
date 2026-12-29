@@ -140,4 +140,45 @@ describe("Eval v2 — artifact & claim verifier regression tests", () => {
     expect(report.capTriggered).toBe(false);
     expect(report.requiredFactsGroundedCoverage).toBe(1);
   });
+
+  it("strips trailing markdown emphasis from URLs and recognizes 'Apache License 2.0'", async () => {
+    const md =
+      "Dual-licensed under **MIT License** and **Apache License 2.0** per **https://github.com/asg017/sqlite-vec** (`pip install sqlite-vec`).";
+    const pre: Record<string, ResolvedArtifact> = {
+      "https://github.com/asg017/sqlite-vec": {
+        inputUrl: "https://github.com/asg017/sqlite-vec",
+        finalUrl: "https://github.com/asg017/sqlite-vec",
+        canonicalId: "github:asg017/sqlite-vec",
+        sourceType: "github",
+        status: "valid",
+        httpStatus: 200,
+        title: "asg017/sqlite-vec",
+        license: "Apache-2.0",
+        retrievedAt: "2026-12-28T00:00:00Z",
+      },
+    };
+    const report = await verifyAnswer(md, sampleKey, { preResolved: pre });
+    expect(report.resolvedUrls.map((r) => r.inputUrl)).toEqual([
+      "https://github.com/asg017/sqlite-vec",
+    ]);
+    expect(report.capTriggered).toBe(false);
+    expect(report.requiredFactsGroundedCoverage).toBe(1);
+  });
+
+  it("inherits parent bullet citations onto indented sub-bullets without grounding standalone uncited lines", () => {
+    const md = [
+      "- **RSIBench** (https://arxiv.org/abs/2612.41450)",
+      "  - First published: 2026-12-24 on arXiv",
+      "  - Evaluates held-out agent harness self-improvement loops",
+      "",
+      "Standalone uncited claim released on 2026-11-10 about agent benchmarks.",
+    ].join("\n");
+    const claims = extractClaimsFromMarkdown(md);
+    const dateClaim = claims.find((c) => c.span.includes("2026-12-24"));
+    const scopeClaim = claims.find((c) => c.span.includes("held-out"));
+    const standalone = claims.find((c) => c.span.includes("Standalone uncited"));
+    expect(dateClaim?.citedUrls).toEqual(["https://arxiv.org/abs/2612.41450"]);
+    expect(scopeClaim?.citedUrls).toEqual(["https://arxiv.org/abs/2612.41450"]);
+    expect(standalone?.hasCitation).toBe(false);
+  });
 });

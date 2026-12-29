@@ -204,7 +204,8 @@ Commands:
                                          StackExchange, HN, Bluesky, npm/crates (+ optional X)
   research trending [topic] [options]    Fresh HF Daily Papers, fast-moving GitHub repos, HN & Bluesky
   research inspect <id-or-url> [options] Deep-read a repo README or --path file/dir, paper (+ PDF/HTML),
-                                         HF model/dataset/collection, LessWrong post, PyPI pkg, or HN thread
+                                         HF model (+ config.json)/dataset/collection, crates/npm/PyPI pkg,
+                                         LessWrong post, or HN thread
   research related <id-or-url> [options] Citation/reference graph, linked code, discussions & similar repos
   research watch <add|list|rm> [...]     Manage saved topic watches for incremental radar sweeps
   research radar [topic] [--peek]        Show ONLY new unseen items since your last check

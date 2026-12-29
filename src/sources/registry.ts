@@ -167,18 +167,22 @@ export class SourceRegistry {
     }
 
     const candidateIds = DOMAIN_DEFAULT_SOURCES[resolvedDomain] ?? DOMAIN_DEFAULT_SOURCES.general;
+    const candidateAdapters = candidateIds
+      .map((id) => this.adapters.get(id))
+      .filter((a): a is SourceAdapter => Boolean(a));
+    const statuses = await Promise.all(candidateAdapters.map((a) => a.getStatus()));
+
     const selected: SourceAdapter[] = [];
     const skippedUnconfigured: SourceId[] = [];
 
-    for (const id of candidateIds) {
-      const adapter = this.adapters.get(id);
-      if (!adapter) continue;
-      const status = await adapter.getStatus();
-      const forceIncludeX = id === "x" && options.includeX && status.available;
-      if (forceIncludeX || (status.available && (status.configured || id === "github"))) {
+    for (let i = 0; i < candidateAdapters.length; i++) {
+      const adapter = candidateAdapters[i]!;
+      const status = statuses[i]!;
+      const forceIncludeX = adapter.id === "x" && options.includeX && status.available;
+      if (forceIncludeX || (status.available && (status.configured || adapter.id === "github"))) {
         selected.push(adapter);
       } else {
-        skippedUnconfigured.push(id);
+        skippedUnconfigured.push(adapter.id);
       }
     }
 

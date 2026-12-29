@@ -128,7 +128,7 @@ function sha256Short(text: string): string {
 
 export function extractUrls(markdown: string): string[] {
   const matches = markdown.match(/https?:\/\/[^\s)<>\]"`]+/g) ?? [];
-  return [...new Set(matches.map((u) => u.replace(/[.,;:!?]+$/, "")))];
+  return [...new Set(matches.map((u) => u.replace(/[.,;:!?*_~]+$/, "")))];
 }
 
 export function countWordsExcludingUrls(markdown: string): number {
@@ -640,7 +640,7 @@ export async function resolveArtifactUrl(
 }
 
 const LICENSE_REGEX =
-  /\b(Apache[- ]2\.0|MIT|BSD[- ]?[23][- ]Clause|GPLv?[23]|AGPLv?3|LGPLv?[23]|MPL[- ]2\.0|CC[- ]BY(?:[- ]SA)?[- ]4\.0|Elastic License|BSL[- ]1\.1)\b/gi;
+  /\b(Apache(?:[- ]License)?[- ]2\.0|MIT|BSD[- ]?[23][- ]Clause|GPLv?[23]|AGPLv?3|LGPLv?[23]|MPL[- ]2\.0|CC[- ]BY(?:[- ]SA)?[- ]4\.0|Elastic License|BSL[- ]1\.1)\b/gi;
 const DATE_REGEX =
   /\b(?:20\d{2}-\d{2}(?:-\d{2})?|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(?:\d{1,2},?\s+)?20\d{2})\b/gi;
 const METRIC_REGEX =
@@ -651,30 +651,57 @@ const METRIC_REGEX =
  * exact text spans, qualifiers, numbers/units, dates, license mentions, and citation links.
  */
 export function extractClaimsFromMarkdown(markdown: string): ExtractedClaim[] {
-  const lines = markdown
+  const rawLines = markdown
     .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !/^#{1,6}\s+/.test(l) && !/^---+$/.test(l));
+    .filter((l) => {
+      const t = l.trim();
+      return t.length > 0 && !/^#{1,6}\s+/.test(t) && !/^---+$/.test(t);
+    });
 
-  const rawUnits: string[] = [];
-  for (const line of lines) {
-    const cleaned = line.replace(/^[-*+]\s+/, "").replace(/^\d+\.\s+/, "").trim();
+  // Track parent bullet citations so indented sub-bullets under a cited bullet
+  // inherit the parent item's URL(s) while standalone uncited lines stay ungrounded.
+  const rawUnits: Array<{ text: string; inheritedUrls: string[] }> = [];
+  let parentBulletUrls: string[] = [];
+
+  for (const rawLine of rawLines) {
+    const indentMatch = rawLine.match(/^(\s*)/);
+    const indentLen = indentMatch ? indentMatch[1]!.replace(/\t/g, "  ").length : 0;
+    const trimmed = rawLine.trim();
+    const isListItem = /^[-*+]\s+|^\d+\.\s+/.test(trimmed);
+    const lineUrls = extractUrls(trimmed);
+
+    let inheritedUrls: string[] = [];
+    if (isListItem && indentLen < 2) {
+      parentBulletUrls = lineUrls;
+    } else if (indentLen >= 2 && parentBulletUrls.length > 0) {
+      inheritedUrls = parentBulletUrls;
+    } else if (!isListItem && indentLen === 0) {
+      parentBulletUrls = [];
+    }
+
+    const cleaned = trimmed.replace(/^[-*+]\s+/, "").replace(/^\d+\.\s+/, "").trim();
     if (!cleaned) continue;
     // Keep bullet items intact if <= 360 chars; otherwise split on sentence boundaries outside URLs/decimals
     if (cleaned.length <= 360) {
-      rawUnits.push(cleaned);
+      rawUnits.push({ text: cleaned, inheritedUrls });
     } else {
       const parts = cleaned.split(/(?<=[.!?])\s+(?=[A-Z0-9`*[])/);
       for (const p of parts) {
-        if (p.trim().length >= 25) rawUnits.push(p.trim());
+        if (p.trim().length >= 25) {
+          rawUnits.push({
+            text: p.trim(),
+            inheritedUrls: lineUrls.length > 0 ? lineUrls : inheritedUrls,
+          });
+        }
       }
     }
   }
 
   const claims: ExtractedClaim[] = [];
-  for (const unit of rawUnits) {
+  for (const { text: unit, inheritedUrls } of rawUnits) {
     if (unit.length < 25) continue;
-    const citedUrls = extractUrls(unit);
+    const ownUrls = extractUrls(unit);
+    const citedUrls = ownUrls.length > 0 ? ownUrls : inheritedUrls;
     const canonicalIds = [...new Set(citedUrls.map((u) => canonicalizeUrlToId(u).canonicalId))];
     const numbers = [...new Set(unit.match(METRIC_REGEX) ?? [])];
     const dates = [...new Set(unit.match(DATE_REGEX) ?? [])];

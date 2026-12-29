@@ -92,11 +92,11 @@ export class DatasetsAdapter implements SourceAdapter {
     const [kaggleRes, zenodoRes] = await Promise.allSettled([
       fetchJson<KaggleDatasetItem[]>(
         `https://www.kaggle.com/api/v1/datasets/list?search=${q}&sortBy=${kaggleSort}&page=1`,
-        { timeoutMs: 10_000 },
+        { timeoutMs: 6_000 },
       ),
       fetchJson<ZenodoSearchResponse>(
         `https://zenodo.org/api/records?q=${q}&sort=${zenodoSort}&size=${perSource}`,
-        { timeoutMs: 10_000 },
+        { timeoutMs: 4_500 },
       ),
     ]);
 

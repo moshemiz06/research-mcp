@@ -6,10 +6,11 @@ import { runCli } from "../src/cli.js";
 import { ResearchEngine } from "../src/core/engine.js";
 import { clusterAndRankArtifacts } from "../src/core/linker.js";
 import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
-import { formatBriefOutput } from "../src/format.js";
+import { formatBriefOutput, formatInspectionOutput } from "../src/format.js";
 import { SourceRegistry } from "../src/sources/registry.js";
 import { unwrapArdiaJson } from "../src/sources/x.js";
 import type { ResearchArtifact, SourceAdapter } from "../src/types.js";
+import { DiskTtlCache } from "../src/utils/cache.js";
 import {
   classifyUrl,
   dedupeLinks,
@@ -375,5 +376,38 @@ describe("regression suite from code review", () => {
     expect(ranked[1]!.primary.kind).toBe("repo");
     const ids = ranked.map((c) => c.primary.id);
     expect(ids.slice(0, 2).sort()).toEqual(["github:duckdb/duckdb", "github:tursodatabase/libsql"]);
+  });
+
+  it("persists and expires DiskTtlCache entries safely and renders license/install metadata in inspect output", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "research-mcp-diskcache-"));
+    try {
+      const cache = new DiskTtlCache<{ value: number }>({
+        namespace: "test",
+        dir,
+        defaultTtlMs: 60_000,
+        enabled: true,
+      });
+      expect(await cache.get("missing")).toBeUndefined();
+      await cache.set("k1", { value: 42 });
+      expect(await cache.get("k1")).toEqual({ value: 42 });
+      await cache.set("expired", { value: 1 }, -10);
+      expect(await cache.get("expired")).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+
+    const formatted = formatInspectionOutput({
+      target: "crates:libsql",
+      kind: "package",
+      source: "packages",
+      title: "crate: libsql (0.9.0)",
+      url: "https://crates.io/crates/libsql",
+      links: [],
+      canonicalKeys: ["crates:libsql"],
+      sections: [],
+      meta: { license: "MIT", installCommand: "cargo add libsql" },
+    });
+    expect(formatted).toContain("- **License**: MIT");
+    expect(formatted).toContain("- **Install**: `cargo add libsql`");
   });
 });

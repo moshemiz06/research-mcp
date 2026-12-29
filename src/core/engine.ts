@@ -10,7 +10,7 @@ import type {
   SourceId,
   SourceSearchResult,
 } from "../types.js";
-import { TtlCache } from "../utils/cache.js";
+import { DiskTtlCache, TtlCache } from "../utils/cache.js";
 import { fetchJson, formatError } from "../utils/http.js";
 import {
   normalizeArxivId,
@@ -81,6 +81,42 @@ export interface RelatedOutput {
   warnings: string[];
 }
 
+const MULTI_SOURCE_ADAPTER_TIMEOUT_MS = 5_500;
+const EXPLICIT_SOURCE_ADAPTER_TIMEOUT_MS = 12_000;
+
+function runAdapterWithDeadline(
+  adapter: { id: SourceId; name: string; search: (q: SearchQuery) => Promise<SourceSearchResult> },
+  searchQuery: SearchQuery,
+  deadlineMs: number,
+): Promise<SourceSearchResult> {
+  if (adapter.id === "x") {
+    return adapter.search(searchQuery);
+  }
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<SourceSearchResult>((resolve, reject) => {
+    timer = setTimeout(() => {
+      resolve({
+        source: adapter.id,
+        artifacts: [],
+        durationMs: Date.now() - started,
+        warning: `${adapter.name} timed out after ${(deadlineMs / 1000).toFixed(1)}s`,
+      });
+    }, deadlineMs);
+    timer.unref?.();
+    adapter
+      .search(searchQuery)
+      .then((res) => {
+        if (timer) clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export class ResearchEngine {
   private readonly registry: SourceRegistry;
   private readonly searchCache = new TtlCache<ResearchSearchOutput>({
@@ -91,9 +127,22 @@ export class ResearchEngine {
     maxEntries: 150,
     defaultTtlMs: 10 * 60_000,
   });
+  private readonly diskSearchCache: DiskTtlCache<ResearchSearchOutput>;
+  private readonly diskInspectCache: DiskTtlCache<InspectionResult>;
 
   constructor(registry?: SourceRegistry) {
+    const useDiskCache = registry === undefined;
     this.registry = registry ?? new SourceRegistry();
+    this.diskSearchCache = new DiskTtlCache<ResearchSearchOutput>({
+      namespace: "search",
+      defaultTtlMs: 3 * 60_000,
+      enabled: useDiskCache ? undefined : false,
+    });
+    this.diskInspectCache = new DiskTtlCache<InspectionResult>({
+      namespace: "inspect",
+      defaultTtlMs: 15 * 60_000,
+      enabled: useDiskCache ? undefined : false,
+    });
   }
 
   async listSources(): Promise<AdapterStatus[]> {
@@ -129,6 +178,9 @@ export class ResearchEngine {
     });
 
     const baseResult = await this.searchCache.getOrSet(cacheKey, async () => {
+      const diskHit = await this.diskSearchCache.get(cacheKey);
+      if (diskHit) return diskHit;
+
       const { resolvedDomain, selected, skippedUnconfigured } =
         await this.registry.selectAdapters({
           query: params.query,
@@ -147,7 +199,13 @@ export class ResearchEngine {
         filters: params.filters,
       };
 
-      const settled = await Promise.allSettled(selected.map((adapter) => adapter.search(searchQuery)));
+      const adapterDeadlineMs =
+        params.sources && params.sources.length > 0
+          ? EXPLICIT_SOURCE_ADAPTER_TIMEOUT_MS
+          : MULTI_SOURCE_ADAPTER_TIMEOUT_MS;
+      const settled = await Promise.allSettled(
+        selected.map((adapter) => runAdapterWithDeadline(adapter, searchQuery, adapterDeadlineMs)),
+      );
 
       const cutoff = recencyToCutoffDate(recency);
       const allArtifacts: ResearchArtifact[] = [];
@@ -192,7 +250,7 @@ export class ResearchEngine {
         limit,
       });
 
-      return {
+      const out: ResearchSearchOutput = {
         query: params.query.trim(),
         resolvedDomain,
         sourcesQueried: selected.map((a) => a.id),
@@ -201,6 +259,14 @@ export class ResearchEngine {
         totalArtifacts: allArtifacts.length,
         clusters,
       };
+      // Persist to disk cache unless a large fraction of sources failed (e.g. offline/outage)
+      const failedAdapters = sourceStats.filter((s) => s.warning && s.count === 0).length;
+      const mostlyFailed =
+        sourceStats.length > 0 && failedAdapters / sourceStats.length > 0.4;
+      if (allArtifacts.length > 0 && !mostlyFailed) {
+        await this.diskSearchCache.set(cacheKey, out);
+      }
+      return out;
     });
 
     if (!includeSaved) {
@@ -320,7 +386,13 @@ export class ResearchEngine {
     options: { maxChars?: number; includeFullText?: boolean; path?: string; clean?: boolean } = {},
   ): Promise<InspectionResult> {
     const cacheKey = `${target.trim()}::${options.path ?? ""}::${options.maxChars ?? 8000}::${options.includeFullText ?? false}::${options.clean ?? true}`;
-    return this.inspectCache.getOrSet(cacheKey, () => inspectArtifact(target, options));
+    return this.inspectCache.getOrSet(cacheKey, async () => {
+      const diskHit = await this.diskInspectCache.get(cacheKey);
+      if (diskHit) return diskHit;
+      const result = await inspectArtifact(target, options);
+      await this.diskInspectCache.set(cacheKey, result);
+      return result;
+    });
   }
 
   /**
@@ -418,7 +490,10 @@ export class ResearchEngine {
           cluster.primary.id.startsWith("hf:") ||
           cluster.primary.id.startsWith("hn:") ||
           cluster.primary.id.startsWith("lesswrong:") ||
-          cluster.primary.id.startsWith("openreview:")
+          cluster.primary.id.startsWith("openreview:") ||
+          cluster.primary.id.startsWith("crates:") ||
+          cluster.primary.id.startsWith("npm:") ||
+          cluster.primary.id.startsWith("pypi:")
             ? cluster.primary.id
             : cluster.primary.url;
         try {
@@ -499,57 +574,7 @@ export class ResearchEngine {
         ?.slice("arxiv:".length);
     const paperDoi = doi ?? (paperArxivId ? `10.48550/arxiv.${paperArxivId}` : undefined);
 
-    if (paperDoi) {
-      try {
-        const params = openAlexParams();
-        const workUrl = `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(paperDoi)}${params.toString() ? `?${params.toString()}` : ""}`;
-        const work = await fetchJson<OpenAlexWork>(workUrl, { timeoutMs: 10_000 });
-        const shortId = work.id.replace(/^https?:\/\/openalex\.org\//i, "");
-
-        const citeParams = openAlexParams();
-        citeParams.set("filter", `cites:${shortId}`);
-        citeParams.set("sort", "cited_by_count:desc");
-        citeParams.set("per-page", String(maxPerBucket));
-
-        const refIds = (work.referenced_works ?? [])
-          .slice(0, maxPerBucket)
-          .map((id) => id.replace(/^https?:\/\/openalex\.org\//i, ""));
-
-        const [citesRes, refsRes] = await Promise.allSettled([
-          fetchJson<{ results?: OpenAlexWork[] }>(
-            `https://api.openalex.org/works?${citeParams.toString()}`,
-            { timeoutMs: 10_000 },
-          ),
-          refIds.length > 0
-            ? (() => {
-                const refParams = openAlexParams();
-                refParams.set("filter", `openalex:${refIds.join("|")}`);
-                refParams.set("sort", "cited_by_count:desc");
-                refParams.set("per-page", String(maxPerBucket));
-                return fetchJson<{ results?: OpenAlexWork[] }>(
-                  `https://api.openalex.org/works?${refParams.toString()}`,
-                  { timeoutMs: 10_000 },
-                );
-              })()
-            : Promise.resolve({ results: [] as OpenAlexWork[] }),
-        ]);
-
-        if (citesRes.status === "fulfilled") {
-          citingPapers.push(
-            ...(citesRes.value.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx)),
-          );
-        }
-        if (refsRes.status === "fulfilled") {
-          referencedPapers.push(
-            ...(refsRes.value.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx)),
-          );
-        }
-      } catch (err) {
-        warnings.push(`OpenAlex citation graph: ${formatError(err)}`);
-      }
-    }
-
-    // 2. Social & builder discussions mentioning this artifact (HN + Bluesky)
+    // Run OpenAlex citation graph, social discussions (HN + Bluesky), and similar GitHub repos in parallel
     const discussionQuery = ghSlug
       ? ghSlug
       : paperArxivId
@@ -557,6 +582,57 @@ export class ResearchEngine {
         : inspected?.title || trimmed;
 
     await Promise.all([
+      paperDoi
+        ? (async () => {
+            try {
+              const params = openAlexParams();
+              const workUrl = `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(paperDoi)}${params.toString() ? `?${params.toString()}` : ""}`;
+              const work = await fetchJson<OpenAlexWork>(workUrl, { timeoutMs: 8_000 });
+              const shortId = work.id.replace(/^https?:\/\/openalex\.org\//i, "");
+
+              const citeParams = openAlexParams();
+              citeParams.set("filter", `cites:${shortId}`);
+              citeParams.set("sort", "cited_by_count:desc");
+              citeParams.set("per-page", String(maxPerBucket));
+
+              const refIds = (work.referenced_works ?? [])
+                .slice(0, maxPerBucket)
+                .map((id) => id.replace(/^https?:\/\/openalex\.org\//i, ""));
+
+              const [citesRes, refsRes] = await Promise.allSettled([
+                fetchJson<{ results?: OpenAlexWork[] }>(
+                  `https://api.openalex.org/works?${citeParams.toString()}`,
+                  { timeoutMs: 8_000 },
+                ),
+                refIds.length > 0
+                  ? (() => {
+                      const refParams = openAlexParams();
+                      refParams.set("filter", `openalex:${refIds.join("|")}`);
+                      refParams.set("sort", "cited_by_count:desc");
+                      refParams.set("per-page", String(maxPerBucket));
+                      return fetchJson<{ results?: OpenAlexWork[] }>(
+                        `https://api.openalex.org/works?${refParams.toString()}`,
+                        { timeoutMs: 8_000 },
+                      );
+                    })()
+                  : Promise.resolve({ results: [] as OpenAlexWork[] }),
+              ]);
+
+              if (citesRes.status === "fulfilled") {
+                citingPapers.push(
+                  ...(citesRes.value.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx)),
+                );
+              }
+              if (refsRes.status === "fulfilled") {
+                referencedPapers.push(
+                  ...(refsRes.value.results ?? []).map((w, idx) => normalizeOpenAlexWork(w, idx)),
+                );
+              }
+            } catch (err) {
+              warnings.push(`OpenAlex citation graph: ${formatError(err)}`);
+            }
+          })()
+        : Promise.resolve(),
       hnAdapter
         ? hnAdapter
             .search({
@@ -585,7 +661,6 @@ export class ResearchEngine {
               if (r.warning) warnings.push(r.warning);
             })
         : Promise.resolve(),
-      // 3. Similar GitHub repos if inspecting a repo or paper
       ghAdapter && (ghSlug || inspected?.title)
         ? (() => {
             const topicQuery =

@@ -319,6 +319,20 @@ async function inspectGithubRepo(
     sections.push({ heading: "Top-level structure", content: entries });
   }
 
+  // Detect dual-license files (e.g. LICENSE-MIT + LICENSE-APACHE) when GitHub API only exposes one SPDX ID
+  let licenseLabel = r.license?.spdx_id ?? r.license?.name ?? undefined;
+  if (treeRes.status === "fulfilled" && Array.isArray(treeRes.value)) {
+    const licenseFiles = treeRes.value
+      .filter((item) => item.type === "file" && /^licen[cs]e[-_.]/i.test(item.name))
+      .map((item) => item.name);
+    if (licenseFiles.length >= 2) {
+      const joined = licenseFiles.join(", ");
+      licenseLabel = licenseLabel
+        ? `${licenseLabel} (dual/multi-license files: ${joined})`
+        : joined;
+    }
+  }
+
   if (releaseRes.status === "fulfilled" && releaseRes.value?.tag_name) {
     const rel = releaseRes.value;
     const notes = rel.body ? `\n${truncateText(rel.body, 900)}` : "";
@@ -363,7 +377,7 @@ async function inspectGithubRepo(
     sections,
     meta: {
       defaultBranch: r.default_branch,
-      license: r.license?.spdx_id ?? r.license?.name ?? undefined,
+      license: licenseLabel,
       openIssues: r.open_issues_count,
     },
   };
@@ -574,19 +588,33 @@ async function inspectArxivPaper(
   };
 }
 
+function stripYamlFrontmatter(markdown: string): string {
+  const match = markdown.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (!match) return markdown;
+  const rest = markdown.slice(match[0].length).trimStart();
+  return rest.length > 0 ? rest : markdown;
+}
+
 async function inspectHuggingFaceEntity(
   kind: "model" | "dataset" | "space",
   slug: string,
   maxChars: number,
+  clean = true,
 ): Promise<InspectionResult> {
   const apiPath = kind === "model" ? "models" : kind === "dataset" ? "datasets" : "spaces";
   const webPrefix = kind === "model" ? "" : `${apiPath}/`;
   const webUrl = `https://huggingface.co/${webPrefix}${slug}`;
   const rawReadmeUrl = `https://huggingface.co/${webPrefix}${slug}/raw/main/README.md`;
+  const rawConfigUrl = `https://huggingface.co/${slug}/raw/main/config.json`;
 
-  const [metaRes, readmeRes] = await Promise.allSettled([
-    fetchJson<Record<string, unknown>>(`https://huggingface.co/api/${apiPath}/${slug}`),
-    fetchText(rawReadmeUrl, { timeoutMs: 10_000 }),
+  const [metaRes, readmeRes, configRes] = await Promise.allSettled([
+    fetchJson<Record<string, unknown>>(`https://huggingface.co/api/${apiPath}/${slug}`, {
+      timeoutMs: 8_000,
+    }),
+    fetchText(rawReadmeUrl, { timeoutMs: 8_000 }),
+    kind === "model"
+      ? fetchJson<Record<string, unknown>>(rawConfigUrl, { timeoutMs: 6_000 })
+      : Promise.resolve(undefined),
   ]);
 
   if (metaRes.status === "rejected" && readmeRes.status === "rejected") {
@@ -594,16 +622,34 @@ async function inspectHuggingFaceEntity(
   }
 
   const meta = metaRes.status === "fulfilled" ? metaRes.value : {};
-  const readme = readmeRes.status === "fulfilled" ? readmeRes.value : "";
+  const readmeRaw = readmeRes.status === "fulfilled" ? readmeRes.value : "";
+  const config =
+    configRes.status === "fulfilled" && configRes.value && typeof configRes.value === "object"
+      ? (configRes.value as Record<string, unknown>)
+      : undefined;
 
   const canonicalKeys = new Set<string>([`hf:${kind}:${slug.toLowerCase()}`]);
   const links: ArtifactLink[] = [
     { type: "huggingface", url: webUrl, canonicalKey: `hf:${kind}:${slug.toLowerCase()}` },
   ];
+  if (config) {
+    links.push({ type: "huggingface", url: rawConfigUrl, label: "config.json" });
+  }
 
   const tags = Array.isArray(meta.tags)
     ? (meta.tags as unknown[]).filter((t): t is string => typeof t === "string")
     : [];
+  let license: string | undefined;
+  const cardData = meta.cardData as Record<string, unknown> | undefined;
+  if (typeof cardData?.license === "string" && cardData.license.trim()) {
+    license = cardData.license.trim();
+  } else if (Array.isArray(cardData?.license)) {
+    license = (cardData.license as unknown[]).filter((v): v is string => typeof v === "string").join(", ");
+  } else {
+    const licTag = tags.find((t) => t.startsWith("license:"));
+    if (licTag) license = licTag.slice("license:".length);
+  }
+
   for (const tag of tags) {
     if (tag.toLowerCase().startsWith("arxiv:")) {
       const id = normalizeArxivId(tag);
@@ -614,15 +660,39 @@ async function inspectHuggingFaceEntity(
     }
   }
 
-  if (readme) {
-    const extracted = extractLinksAndKeysFromText(readme);
+  const readmeBody = readmeRaw ? stripYamlFrontmatter(readmeRaw) : "";
+  if (readmeBody) {
+    const extracted = extractLinksAndKeysFromText(readmeBody);
     links.push(...extracted.links);
     for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
   }
 
   const sections: Array<{ heading: string; content: string }> = [];
-  if (readme) {
-    sections.push({ heading: "Card / README", content: truncateText(readme, maxChars) });
+  if (config) {
+    const configFields: Array<[string, unknown]> = [
+      ["architectures", Array.isArray(config.architectures) ? config.architectures.join(", ") : undefined],
+      ["model_type", config.model_type],
+      ["hidden_size", config.hidden_size],
+      ["max_position_embeddings", config.max_position_embeddings],
+      ["num_hidden_layers", config.num_hidden_layers],
+      ["num_attention_heads", config.num_attention_heads],
+      ["vocab_size", config.vocab_size],
+      ["torch_dtype", config.torch_dtype],
+      ["pipeline_tag", meta.pipeline_tag],
+    ];
+    const configLines = configFields
+      .filter(([, val]) => val !== undefined && val !== null && val !== "")
+      .map(([k, val]) => `- **${k}**: \`${String(val)}\``);
+    if (configLines.length > 0) {
+      sections.push({
+        heading: "Model Config (config.json)",
+        content: configLines.join("\n"),
+      });
+    }
+  }
+  if (readmeBody) {
+    const cleaned = clean ? stripMarkdownBoilerplate(readmeBody) : readmeBody;
+    sections.push({ heading: "Card / README", content: truncateText(cleaned, maxChars) });
   }
 
   return {
@@ -643,6 +713,10 @@ async function inspectHuggingFaceEntity(
     links: dedupeLinks(links),
     canonicalKeys: [...canonicalKeys],
     sections,
+    meta: {
+      license,
+      pipelineTag: typeof meta.pipeline_tag === "string" ? meta.pipeline_tag : undefined,
+    },
   };
 }
 
@@ -1079,14 +1153,229 @@ async function inspectPypiPackage(pkgName: string, maxChars: number): Promise<In
     links: dedupeLinks(links),
     canonicalKeys: [...canonicalKeys],
     sections: desc ? [{ heading: "Package Description / README", content: truncateText(desc, maxChars) }] : [],
+    meta: {
+      version: info.version,
+      license: info.license?.trim() || undefined,
+      installCommand: `pip install ${info.name}`,
+    },
   };
 }
+
+async function inspectCrate(crateName: string, maxChars: number): Promise<InspectionResult> {
+  const data = await fetchJson<{
+    crate?: {
+      id?: string;
+      name?: string;
+      description?: string | null;
+      newest_version?: string;
+      max_stable_version?: string | null;
+      created_at?: string;
+      updated_at?: string;
+      downloads?: number;
+      recent_downloads?: number;
+      homepage?: string | null;
+      repository?: string | null;
+      documentation?: string | null;
+      keywords?: string[];
+      categories?: string[];
+    };
+    versions?: Array<{
+      num?: string;
+      license?: string | null;
+      yanked?: boolean;
+      rust_version?: string | null;
+    }>;
+  }>(`https://crates.io/api/v1/crates/${encodeURIComponent(crateName)}`, { timeoutMs: 8_000 });
+
+  const crate = data.crate;
+  if (!crate?.name) throw new Error(`Could not load crate ${crateName} from crates.io`);
+
+  const activeVersion =
+    data.versions?.find((v) => !v.yanked) ?? data.versions?.[0];
+  const version = activeVersion?.num || crate.max_stable_version || crate.newest_version || "";
+  const license = activeVersion?.license?.trim() || undefined;
+  const crateUrl = `https://crates.io/crates/${crate.name}`;
+  const canonicalKeys = new Set<string>([`crates:${crate.name.toLowerCase()}`]);
+  const links: ArtifactLink[] = [
+    { type: "other", url: crateUrl, label: version ? `crates.io (${version})` : "crates.io" },
+  ];
+
+  if (crate.repository && /^https?:\/\//i.test(crate.repository)) {
+    const gh = normalizeGithubRepo(crate.repository);
+    if (gh) {
+      canonicalKeys.add(`github:${gh}`);
+      links.push({
+        type: "github",
+        url: `https://github.com/${gh}`,
+        label: "Upstream Repository",
+        canonicalKey: `github:${gh}`,
+      });
+    } else {
+      const c = classifyUrl(crate.repository);
+      links.push({ ...c.link, label: "Upstream Repository" });
+      for (const k of c.canonicalKeys) canonicalKeys.add(k);
+    }
+  }
+  if (crate.homepage && /^https?:\/\//i.test(crate.homepage)) {
+    const c = classifyUrl(crate.homepage);
+    links.push({ ...c.link, label: "Homepage" });
+    for (const k of c.canonicalKeys) canonicalKeys.add(k);
+  }
+  if (crate.documentation && /^https?:\/\//i.test(crate.documentation)) {
+    links.push({ type: "other", url: crate.documentation, label: "Documentation" });
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  const metaLines = [
+    crate.description ? `Description: ${crate.description.trim()}` : null,
+    version ? `Latest version: \`${version}\`` : null,
+    license ? `License: \`${license}\`` : null,
+    crate.repository ? `Repository: ${crate.repository}` : null,
+    crate.homepage ? `Homepage: ${crate.homepage}` : null,
+    activeVersion?.rust_version ? `MSRV: \`${activeVersion.rust_version}\`` : null,
+  ].filter(Boolean);
+  sections.push({ heading: "Crate Metadata (crates.io API)", content: metaLines.join("\n") });
+
+  if (version && maxChars > 1000) {
+    let readmeHtml = await fetchText(
+      `https://crates.io/api/v1/crates/${encodeURIComponent(crate.name)}/${encodeURIComponent(version)}/readme`,
+      { headers: { accept: "text/html, text/plain;q=0.9" }, timeoutMs: 5_000 },
+    ).catch(() => "");
+    if (readmeHtml.trim().startsWith("{")) {
+      try {
+        const ptr = JSON.parse(readmeHtml) as { url?: string };
+        if (ptr.url && /^https?:\/\//i.test(ptr.url)) {
+          readmeHtml = await fetchText(ptr.url, {
+            headers: { accept: "text/html, text/plain;q=0.9" },
+            timeoutMs: 5_000,
+          }).catch(() => "");
+        }
+      } catch {
+        // leave as-is
+      }
+    }
+    if (readmeHtml.trim().length > 40) {
+      const text = stripHtml(readmeHtml);
+      if (text.length > 40) {
+        sections.push({ heading: "README", content: truncateText(text, maxChars) });
+      }
+    }
+  }
+
+  return {
+    target: `crates:${crate.name}`,
+    kind: "package",
+    source: "packages",
+    title: `crate: ${crate.name}${version ? ` (${version})` : ""}`,
+    url: crateUrl,
+    summary: crate.description ?? undefined,
+    publishedAt: crate.created_at,
+    updatedAt: crate.updated_at,
+    metrics: {
+      downloads: crate.downloads ?? crate.recent_downloads,
+    },
+    tags: ["rust", "crates.io", ...(crate.keywords ?? []).slice(0, 6)],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: {
+      version,
+      license,
+      repository: crate.repository ?? undefined,
+      installCommand: `cargo add ${crate.name}`,
+    },
+  };
+}
+
+async function inspectNpmPackage(
+  pkgName: string,
+  maxChars: number,
+  clean = true,
+): Promise<InspectionResult> {
+  const data = await fetchJson<{
+    name?: string;
+    description?: string;
+    license?: string | { type?: string };
+    readme?: string;
+    homepage?: string;
+    keywords?: string[];
+    repository?: string | { url?: string };
+    "dist-tags"?: { latest?: string };
+    time?: { created?: string; modified?: string };
+  }>(`https://registry.npmjs.org/${encodeURIComponent(pkgName)}`, { timeoutMs: 8_000 });
+
+  if (!data.name) throw new Error(`Could not load npm package ${pkgName}`);
+
+  const version = data["dist-tags"]?.latest ?? "";
+  const license =
+    typeof data.license === "string" ? data.license : data.license?.type;
+  const npmUrl = `https://www.npmjs.com/package/${data.name}`;
+  const canonicalKeys = new Set<string>([`npm:${data.name.toLowerCase()}`]);
+  const links: ArtifactLink[] = [
+    { type: "other", url: npmUrl, label: version ? `npm (${version})` : "npm" },
+  ];
+
+  const rawRepo = typeof data.repository === "string" ? data.repository : data.repository?.url;
+  const cleanedRepo = rawRepo?.replace(/^git\+/, "").replace(/\.git$/, "");
+  if (cleanedRepo && /^https?:\/\//i.test(cleanedRepo)) {
+    const gh = normalizeGithubRepo(cleanedRepo);
+    if (gh) {
+      canonicalKeys.add(`github:${gh}`);
+      links.push({
+        type: "github",
+        url: `https://github.com/${gh}`,
+        label: "Upstream Repository",
+        canonicalKey: `github:${gh}`,
+      });
+    } else {
+      const c = classifyUrl(cleanedRepo);
+      links.push({ ...c.link, label: "Upstream Repository" });
+      for (const k of c.canonicalKeys) canonicalKeys.add(k);
+    }
+  }
+  if (data.homepage && /^https?:\/\//i.test(data.homepage)) {
+    const c = classifyUrl(data.homepage);
+    links.push({ ...c.link, label: "Homepage" });
+    for (const k of c.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (data.readme && data.readme.trim().length > 20) {
+    const body = clean ? stripMarkdownBoilerplate(data.readme) : data.readme;
+    sections.push({ heading: "README", content: truncateText(body, maxChars) });
+  }
+
+  return {
+    target: `npm:${data.name}`,
+    kind: "package",
+    source: "packages",
+    title: `npm: ${data.name}${version ? ` (${version})` : ""}`,
+    url: npmUrl,
+    summary: data.description,
+    publishedAt: data.time?.created,
+    updatedAt: data.time?.modified,
+    tags: ["npm", ...(data.keywords ?? []).slice(0, 6)],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: {
+      version,
+      license,
+      repository: cleanedRepo,
+      installCommand: `npm install ${data.name}`,
+    },
+  };
+}
+
+const KNOWN_SCHEMELESS_HOSTS =
+  /^(?:www\.)?(?:huggingface\.co|github\.com|arxiv\.org|crates\.io|npmjs\.com|pypi\.org|openreview\.net|lesswrong\.com|alignmentforum\.org|zenodo\.org|kaggle\.com|news\.ycombinator\.com)\//i;
 
 export async function inspectArtifact(
   target: string,
   options: { maxChars?: number; includeFullText?: boolean; path?: string; clean?: boolean } = {},
 ): Promise<InspectionResult> {
-  const trimmed = target.trim();
+  const rawTrimmed = target.trim();
+  const trimmed = KNOWN_SCHEMELESS_HOSTS.test(rawTrimmed) ? `https://${rawTrimmed}` : rawTrimmed;
   const maxChars = Math.min(Math.max(options.maxChars ?? 8000, 1000), 25_000);
   const includeFullText = options.includeFullText ?? false;
   const clean = options.clean ?? true;
@@ -1119,6 +1408,22 @@ export async function inspectArtifact(
   );
   if (pypiMatch?.[1]) {
     return inspectPypiPackage(pypiMatch[1], maxChars);
+  }
+
+  // 1e. Rust crate (crates.io)
+  const crateMatch = trimmed.match(
+    /^(?:crates:|crate:|https?:\/\/(?:www\.)?crates\.io\/crates\/)([A-Za-z0-9_-]+)/i,
+  );
+  if (crateMatch?.[1]) {
+    return inspectCrate(crateMatch[1], maxChars);
+  }
+
+  // 1f. npm package
+  const npmMatch = trimmed.match(
+    /^(?:npm:|https?:\/\/(?:www\.)?npmjs\.com\/package\/)(@[^/\s?#]+\/[^/\s?#]+|[^/\s?#]+)/i,
+  );
+  if (npmMatch?.[1]) {
+    return inspectNpmPackage(decodeURIComponent(npmMatch[1]), maxChars, clean);
   }
 
   // 2a. GitHub Issue / Pull Request
@@ -1192,6 +1497,7 @@ export async function inspectArtifact(
       hfPrefixed[1].toLowerCase() as "model" | "dataset" | "space",
       hfPrefixed[2],
       maxChars,
+      clean,
     );
   }
   const hfEntityUrl = trimmed.match(
@@ -1199,13 +1505,13 @@ export async function inspectArtifact(
   );
   if (hfEntityUrl?.[1] && hfEntityUrl[2]) {
     const kind = hfEntityUrl[1].toLowerCase() === "datasets" ? "dataset" : "space";
-    return inspectHuggingFaceEntity(kind, hfEntityUrl[2], maxChars);
+    return inspectHuggingFaceEntity(kind, hfEntityUrl[2], maxChars, clean);
   }
   const hfModelUrl = trimmed.match(
     /^https?:\/\/(?:www\.)?huggingface\.co\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i,
   );
   if (hfModelUrl?.[1]) {
-    return inspectHuggingFaceEntity("model", hfModelUrl[1], maxChars);
+    return inspectHuggingFaceEntity("model", hfModelUrl[1], maxChars, clean);
   }
 
   // 6. Direct PDF URL

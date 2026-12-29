@@ -192,6 +192,13 @@ export function formatInspectionOutput(res: InspectionResult): string {
   const metrics = res.metrics ? formatMetrics(res.metrics) : "";
   if (metrics) lines.push(`- **Metrics**: ${metrics}`);
 
+  if (typeof res.meta?.license === "string" && res.meta.license.trim()) {
+    lines.push(`- **License**: ${res.meta.license.trim()}`);
+  }
+  if (typeof res.meta?.installCommand === "string" && res.meta.installCommand.trim()) {
+    lines.push(`- **Install**: \`${res.meta.installCommand.trim()}\``);
+  }
+
   if (res.tags && res.tags.length > 0) {
     lines.push(`- **Tags**: ${res.tags.join(", ")}`);
   }
