@@ -59,9 +59,9 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
     },
     {
       instructions: [
-        "research-mcp gives you stateless, cross-linked discovery across GitHub, Hugging Face, arXiv, OpenReview, OpenAlex (+ Crossref fallback), Europe PMC, curated engineering blogs, LessWrong, Kaggle/Zenodo, StackExchange, YouTube (with descriptions/transcripts), Hacker News, Bluesky, npm/crates/PyPI, and optional Reddit, X/Twitter & Exa backends.",
-        "Use two gears (Thinking, Fast and Slow): call `research_pulse` (~1s) for quick everyday reality checks on any fast-moving claim, trend, consensus, tool, or release; call `research_brief` for a wide categorized landscape map (~20 items across papers, code, datasets, blogs, talks, and discussions) plus deep dives when brainstorming an idea or designing a system.",
-        "Follow up with `inspect_artifact` (with optional `path` or `grep`) and `find_related` to verify specifics and surface trade-offs/criticisms before synthesizing.",
+        "research-mcp gives you stateless, live research across GitHub, Hugging Face, arXiv, OpenReview, OpenAlex (+ Crossref fallback), Europe PMC, curated engineering blogs, LessWrong, Kaggle/Zenodo, StackExchange, YouTube (with descriptions/transcripts), Hacker News, Bluesky, npm/crates/PyPI, and optional Reddit, X/Twitter & Exa backends.",
+        "Use two gears: call `research_pulse` (~0.7s) for quick reality checks on current versions, releases, models, papers, or fast-moving claims; call `research_brief` for a categorized landscape map (~20 items balanced across papers, code, models/datasets, blogs, and talks/community) plus deep dives when exploring a topic, comparing approaches, or brainstorming a project.",
+        "Follow up with `inspect_artifact` (with optional `path` or `grep`) and `find_related` to verify specifics and surface trade-offs before synthesizing.",
       ].join(" "),
     },
   );
