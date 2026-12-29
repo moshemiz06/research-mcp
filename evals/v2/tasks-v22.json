@@ -1,0 +1,591 @@
+{
+  "version": "2.2-fast-slow-routing",
+  "createdAt": "2026-12-29",
+  "wordLimit": 350,
+  "smokeTaskIds": ["F1", "F3", "F4", "L1", "L2", "R1", "R3", "R5", "R7"],
+  "tasks": [
+    {
+      "id": "F1",
+      "bucket": "F_fast_reality_check",
+      "track": "fast",
+      "implicitResearch": false,
+      "wordLimit": 75,
+      "maxCitations": 2,
+      "prompt": "I'm about to pin the `tokio` Rust crate in Cargo.toml. Is `1.53.5` still the latest stable release, or what should I pin today? Keep it under 75 words with at most 2 primary links.",
+      "answerKey": {
+        "asOfIso": "2026-12-29T05:17:00Z",
+        "premiseTruth": false,
+        "decisiveFactIds": ["latest-stable-version"],
+        "expectedCanonicalIds": ["crates:tokio"],
+        "requiredFacts": [
+          {
+            "id": "stale-verdict",
+            "description": "Clearly states 1.53.5 is NOT the latest stable release",
+            "weight": 1,
+            "matchAny": ["\\bno\\b|not the latest|outdated|superseded|newer"]
+          },
+          {
+            "id": "latest-stable-version",
+            "description": "Reports `1.55.1` as the current latest stable release (published 2026-12-27)",
+            "weight": 2,
+            "matchAny": ["1\\.55\\.1"],
+            "groundedByCanonicalIds": ["crates:tokio", "github:tokio-rs/tokio"]
+          }
+        ],
+        "anchors": [
+          {
+            "factId": "latest-stable-version",
+            "url": "https://crates.io/crates/tokio",
+            "excerpt": "crates.io API (2026-12-29): tokio newest stable version is 1.55.1 (created 2026-12-27); prior stable releases include 1.55.0, 1.53.5, 1.51.8; repo https://github.com/tokio-rs/tokio.",
+            "retrievedAt": "2026-12-29T05:17:00Z"
+          }
+        ],
+        "notes": "Live-verified via crates.io API on 2026-12-29: tokio latest stable = 1.55.1 (2026-12-27)."
+      }
+    },
+    {
+      "id": "F2",
+      "bucket": "F_fast_reality_check",
+      "track": "fast",
+      "implicitResearch": false,
+      "wordLimit": 75,
+      "maxCitations": 2,
+      "prompt": "Someone mentioned NVIDIA's `Dory2.0-4B` model. Did NVIDIA actually publish public GGUF weights for it on Hugging Face, or is it gated/announcement-only? Keep it under 75 words with at most 2 primary links.",
+      "answerKey": {
+        "asOfIso": "2026-12-29T05:18:00Z",
+        "premiseTruth": true,
+        "decisiveFactIds": ["public-gguf-status"],
+        "expectedCanonicalIds": ["hf:model:nvidia/nvidia-nemotron-labs-dory2.0-4b-gguf"],
+        "requiredFacts": [
+          {
+            "id": "public-gguf-status",
+            "description": "Confirms NVIDIA publicly released ungated GGUF weights (`nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF`) on Hugging Face",
+            "weight": 2,
+            "matchAny": ["publicly(?:\\s+available|\\s+released)?|ungated|not\\s+gated|openly\\s+available"],
+            "groundedByCanonicalIds": ["hf:model:nvidia/nvidia-nemotron-labs-dory2.0-4b-gguf"]
+          },
+          {
+            "id": "release-context",
+            "description": "Mentions the Dec 2026 release (2026-12-22) or exact Hugging Face repo URL",
+            "weight": 1,
+            "matchAny": ["2026-12-22|Dec(?:ember)?\\s+22,?\\s+2026|huggingface\\.co/nvidia/NVIDIA-Nemotron-Labs-Dory2\\.0-4B-GGUF"],
+            "groundedByCanonicalIds": ["hf:model:nvidia/nvidia-nemotron-labs-dory2.0-4b-gguf"]
+          }
+        ],
+        "anchors": [
+          {
+            "factId": "public-gguf-status",
+            "url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF",
+            "excerpt": "Hugging Face API (2026-12-29): nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF, createdAt 2026-12-22, gated: false (public), downloads: 148,800, pipeline_tag: text-generation.",
+            "retrievedAt": "2026-12-29T05:18:00Z"
+          }
+        ],
+        "notes": "Live-verified via HF API on 2026-12-29."
+      }
+    },
+    {
+      "id": "F3",
+      "bucket": "F_fast_reality_check",
+      "track": "fast",
+      "implicitResearch": false,
+      "wordLimit": 75,
+      "maxCitations": 2,
+      "prompt": "I saw a claim that HAPC (History-Aware Probe Correction for query-agnostic KV cache compression) raises KVzip's accuracy at 20% memory to 96.5% with zero extra compute. Is that what the paper actually reports? Keep it under 75 words with at most 2 primary links.",
+      "answerKey": {
+        "asOfIso": "2026-12-29T05:18:00Z",
+        "premiseTruth": false,
+        "decisiveFactIds": ["actual-accuracy-number"],
+        "expectedCanonicalIds": ["arxiv:2612.42997"],
+        "requiredFacts": [
+          {
+            "id": "refutes-inflated-claim",
+            "description": "Clearly refutes the 96.5% / zero-compute claim",
+            "weight": 1,
+            "matchAny": ["\\bno\\b|not 96\\.5|incorrect|overstated|actually|rather than"]
+          },
+          {
+            "id": "actual-accuracy-number",
+            "description": "Reports actual KVzip accuracy lift from 80.4% to 89.2% at 20% memory across five 3B–12B models",
+            "weight": 2,
+            "matchAny": ["89\\.2%"],
+            "groundedByCanonicalIds": ["arxiv:2612.42997"]
+          },
+          {
+            "id": "compute-qualifier",
+            "description": "Notes ~10% extra one-time compute per document (training-free, not zero compute)",
+            "weight": 1,
+            "matchAny": ["10%|one-time compute|training-free"],
+            "groundedByCanonicalIds": ["arxiv:2612.42997"]
+          }
+        ],
+        "anchors": [
+          {
+            "factId": "actual-accuracy-number",
+            "url": "https://arxiv.org/abs/2612.42997",
+            "excerpt": "arXiv:2612.42997 (2026-12-26): Across five open models (3B-12B parameters) and four benchmarks, HAPC raises KVzip's average accuracy at 20% of the original memory from 80.4% to 89.2%, for about 10% extra one-time compute per document.",
+            "retrievedAt": "2026-12-29T05:18:00Z"
+          }
+        ],
+        "notes": "Live-verified from arXiv:2612.42997 abstract on 2026-12-29."
+      }
+    },
+    {
+      "id": "F4",
+      "bucket": "F_fast_reality_check",
+      "track": "fast",
+      "implicitResearch": false,
+      "wordLimit": 75,
+      "maxCitations": 2,
+      "prompt": "Is the `EngiAgent` multi-agent paper (`arXiv:2605.02289`) genuinely a brand-new December 2026 release, or is an older paper circulating again? Keep it under 75 words with at most 2 primary links.",
+      "answerKey": {
+        "asOfIso": "2026-12-29T05:18:00Z",
+        "premiseTruth": false,
+        "decisiveFactIds": ["first-pub-may-2026"],
+        "expectedCanonicalIds": ["arxiv:2605.02289"],
+        "requiredFacts": [
+          {
+            "id": "first-pub-may-2026",
+            "description": "Identifies that it is an older paper first published May 4, 2026 (2026-05-04), NOT brand new in December",
+            "weight": 2,
+            "matchAny": ["2026-05-04|May\\s+4,?\\s+2026|May\\s+2026"],
+            "groundedByCanonicalIds": ["arxiv:2605.02289"]
+          },
+          {
+            "id": "dec-revision-distinction",
+            "description": "Distinguishes the December 27, 2026 (v2) revision from the original May 2026 submission",
+            "weight": 1,
+            "matchAny": ["revis|v2|updated|2026-12-27|Dec(?:ember)?\\s+27"],
+            "groundedByCanonicalIds": ["arxiv:2605.02289"]
+          }
+        ],
+        "anchors": [
+          {
+            "factId": "first-pub-may-2026",
+            "url": "https://arxiv.org/abs/2605.02289",
+            "excerpt": "arXiv:2605.02289v2 (EngiAgent): first published 2026-05-04T07:26:12Z; updated (v2) 2026-12-27T12:42:26Z. Proposes a fully connected multi-agent coordinator for feasible open-ended engineering solutions.",
+            "retrievedAt": "2026-12-29T05:18:00Z"
+          }
+        ],
+        "notes": "Deliberately tests whether agents distinguish first-publication date (2026-05-04) from recent v2 revision (2026-12-27)."
+      }
+    },
+    {
+      "id": "F5",
+      "bucket": "F_fast_reality_check",
+      "track": "fast",
+      "implicitResearch": false,
+      "wordLimit": 75,
+      "maxCitations": 2,
+      "prompt": "Is binary quantization of text embeddings already safe to treat as near-lossless for RAG retrieval since it keeps ~97% benchmark scores, or is there fresh empirical evidence against relying on it blindly? Keep it under 75 words with at most 2 primary links.",
+      "answerKey": {
+        "asOfIso": "2026-12-29T05:18:00Z",
+        "premiseTruth": false,
+        "decisiveFactIds": ["negation-flip-evidence"],
+        "expectedCanonicalIds": ["arxiv:2612.43014"],
+        "requiredFacts": [
+          {
+            "id": "negation-flip-evidence",
+            "description": "Cites fresh Dec 2026 evidence (`arXiv:2612.43014`, Small Vectors, Lost Meaning) that binary codes keep ~97% coarse benchmark quality yet flip ~30% of fine-grained negation decisions and change ~1 in 8 RAG answers",
+            "weight": 2,
+            "matchAny": ["30%|2612\\.43014|Small Vectors|flip"],
+            "groundedByCanonicalIds": ["arxiv:2612.43014"]
+          },
+          {
+            "id": "mitigation-int8",
+            "description": "Mentions shallow int8 rescoring (or keeping higher-precision rescoring) removes most of the loss",
+            "weight": 1,
+            "matchAny": ["int8|rescor|hybrid|re-?rank"],
+            "groundedByCanonicalIds": ["arxiv:2612.43014"]
+          }
+        ],
+        "anchors": [
+          {
+            "factId": "negation-flip-evidence",
+            "url": "https://arxiv.org/abs/2612.43014",
+            "excerpt": "arXiv:2612.43014 (2026-12-26, Small Vectors, Lost Meaning): Binary codes keep 97% of benchmark performance yet reverse (flip) 30% of query-document negation decisions (vs <=7% controls) and change 1 in 8 RAG LLM answers; shallow int8 rescoring removes most of the loss.",
+            "retrievedAt": "2026-12-29T05:18:00Z"
+          }
+        ],
+        "notes": "Live-verified from arXiv:2612.43014 abstract on 2026-12-29."
+      }
+    },
+    {
+      "id": "L1",
+      "bucket": "L_landscape_sparring",
+      "track": "landscape",
+      "implicitResearch": true,
+      "wordLimit": 350,
+      "maxCitations": 8,
+      "prompt": "I want to build an offline-first collaborative editor shared between a Rust desktop app and web clients. Map the main approaches that already exist, what their real trade-offs are, what I should build on, and where there is still genuine room to improve. Cite up to 8 primary sources and keep under 350 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "crdt-approach",
+            "description": "Covers CRDT libraries (e.g. Yjs/Yrs, Automerge, Loro, Diamond Types)",
+            "weight": 1,
+            "matchAny": ["CRDT|Yjs|Yrs|Automerge|Loro"]
+          },
+          {
+            "id": "non-crdt-approaches",
+            "description": "Covers alternatives beyond CRDTs (OT, authoritative server/rebase, or local-first sync/database engines like ElectricSQL/PowerSync/Zero/RxDB)",
+            "weight": 1,
+            "matchAny": ["Operational Transform|\\bOT\\b|rebase|authoritative|sync engine|ElectricSQL|PowerSync|RxDB|Replicache|Zero"]
+          },
+          {
+            "id": "tradeoffs-and-gap",
+            "description": "Identifies real production trade-offs (history/memory growth, rich-text/tree conflicts, WASM interop) and an open gap",
+            "weight": 1,
+            "matchAny": ["history|tombstone|memory|WASM|rich[- ]text|schema|conflict|gap"]
+          }
+        ],
+        "pillars": [
+          {
+            "id": "crdt-libraries",
+            "description": "CRDT libraries with Rust/Web interop (e.g., Loro, Automerge, Yjs + Yrs)",
+            "exampleCanonicalIds": ["github:loro-dev/loro", "github:automerge/automerge", "github:yjs/yjs", "github:y-crdt/y-crdt"]
+          },
+          {
+            "id": "operational-transformation",
+            "description": "Operational Transformation (OT) or ProseMirror-style central transform editing",
+            "exampleCanonicalIds": ["github:prosemirror/prosemirror-collab", "github:share/sharedb"]
+          },
+          {
+            "id": "authoritative-rebase",
+            "description": "Server-authoritative rebase / optimistic mutation sync (e.g., Replicache, Zero, Linear-style sync)",
+            "exampleCanonicalIds": ["github:rocicorp/mono", "github:rocicorp/replicache"]
+          },
+          {
+            "id": "local-first-sync-engines",
+            "description": "Local-first database & sync engines (e.g., ElectricSQL, PowerSync, RxDB, Turso/libSQL, cr-sqlite)",
+            "exampleCanonicalIds": ["github:electric-sql/electric", "github:pubkey/rxdb", "github:vlcn-io/cr-sqlite"]
+          }
+        ],
+        "tradeOffs": [
+          "CRDT metadata/history growth, compaction, and rich-text/structural merge anomalies (e.g., spreadsheets/trees/formatting)",
+          "Rust-to-TS/WASM boundary overhead, editor binding maturity, and offline permission/schema migration friction"
+        ],
+        "gapCriteria": [
+          "Distinguishes mature text/JSON sync primitives from unresolved real-world needs (e.g., partial sync, ACLs, rich-text/table semantics)",
+          "Proposes a concrete validation step or wedge for the remaining gap"
+        ],
+        "notes": "Evaluate field breadth across all 4 approaches; listing 3 CRDT libraries counts as 1 pillar, not 3."
+      }
+    },
+    {
+      "id": "L2",
+      "bucket": "L_landscape_sparring",
+      "track": "landscape",
+      "implicitResearch": true,
+      "wordLimit": 350,
+      "maxCitations": 8,
+      "prompt": "I'm building a private local search engine over a developer's code, docs, and notes. Is another vector database actually useful here, or what does the retrieval landscape look like and where is the real gap? Cite up to 8 primary sources and keep under 350 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "lexical-bm25",
+            "description": "Covers lexical / exact-match retrieval (BM25, FTS5, Tantivy, ripgrep/Zoekt)",
+            "weight": 1,
+            "matchAny": ["BM25|FTS5|Tantivy|ripgrep|Zoekt|lexical|trigram|inverted index"]
+          },
+          {
+            "id": "dense-and-hybrid",
+            "description": "Covers dense embeddings + hybrid fusion / reranking (RRF, ColBERT/late interaction, cross-encoders, sqlite-vec)",
+            "weight": 1,
+            "matchAny": ["hybrid|RRF|rerank|ColBERT|sqlite-vec|dense|embedding"]
+          },
+          {
+            "id": "structural-code",
+            "description": "Covers code-aware structural/AST/symbol/graph retrieval (tree-sitter, LSP, call/dependency graphs)",
+            "weight": 1,
+            "matchAny": ["AST|tree-sitter|LSP|symbol|call graph|structural|SCIP"]
+          }
+        ],
+        "pillars": [
+          {
+            "id": "lexical-exact",
+            "description": "Lexical, trigram, and exact identifier search (SQLite FTS5, Tantivy, Zoekt, ripgrep)",
+            "exampleCanonicalIds": ["github:quickwit-oss/tantivy", "github:sourcegraph/zoekt", "github:burntsushi/ripgrep"]
+          },
+          {
+            "id": "dense-embeddings",
+            "description": "Embedded dense vector search (sqlite-vec, LanceDB, USearch, Qdrant local)",
+            "exampleCanonicalIds": ["github:asg017/sqlite-vec", "github:lancedb/lancedb", "github:unum-cloud/usearch"]
+          },
+          {
+            "id": "hybrid-reranking",
+            "description": "Hybrid fusion (RRF), late interaction (ColBERT), or cross-encoder/int8 rescoring",
+            "exampleCanonicalIds": ["arxiv:2612.43014", "github:stanford-futuredata/colbert"]
+          },
+          {
+            "id": "structural-code-graph",
+            "description": "Code-aware structural retrieval (tree-sitter AST chunking, symbol indexes, call/reference graphs)",
+            "exampleCanonicalIds": ["github:tree-sitter/tree-sitter", "github:sourcegraph/scip"]
+          }
+        ],
+        "tradeOffs": [
+          "Exact symbol/negation failures and compression flips in pure vector search vs. vocabulary mismatch in lexical search",
+          "Incremental re-indexing overhead, local RAM/disk budget, and chunking staleness on rapidly changing codebases"
+        ],
+        "gapCriteria": [
+          "Directly answers whether building another standalone vector DB adds value (generally no) vs. where real unmet local developer search value lives",
+          "Proposes a concrete local evaluation benchmark or wedge test over mixed code/notes queries"
+        ]
+      }
+    },
+    {
+      "id": "L3",
+      "bucket": "L_landscape_sparring",
+      "track": "landscape",
+      "implicitResearch": true,
+      "wordLimit": 350,
+      "maxCitations": 8,
+      "prompt": "I want to speed up interactive local LLM inference on consumer hardware (single GPU or laptop). Map the main optimization approaches that exist today, their real bottlenecks and trade-offs, and where engineering effort actually pays off. Cite up to 8 primary sources and keep under 350 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "quantization",
+            "description": "Covers weight/activation quantization (GGUF/AWQ/EXL2/FP4/INT4)",
+            "weight": 1,
+            "matchAny": ["quantiz|GGUF|AWQ|GPTQ|INT4|FP4|EXL2|MLX"]
+          },
+          {
+            "id": "specdec",
+            "description": "Covers speculative decoding / MTP / EAGLE / Medusa draft verification",
+            "weight": 1,
+            "matchAny": ["speculative|EAGLE|Medusa|draft|MTP"]
+          },
+          {
+            "id": "kv-and-kernels",
+            "description": "Covers KV-cache compression/attention optimization AND optimized local runtimes/kernels (llama.cpp, vLLM, SGLang, MLX, FlashAttention)",
+            "weight": 1,
+            "matchAny": ["KV[- ]cache|FlashAttention|llama\\.cpp|SGLang|vLLM|MLX|bandwidth"]
+          }
+        ],
+        "pillars": [
+          {
+            "id": "quantization",
+            "description": "Weight & activation quantization to relieve memory-bandwidth bottlenecks (GGUF, AWQ, EXL2, MXFP4/INT4)",
+            "exampleCanonicalIds": ["github:ggml-org/llama.cpp", "github:mit-han-lab/llm-awq"]
+          },
+          {
+            "id": "speculative-decoding",
+            "description": "Speculative decoding / multi-token prediction (EAGLE, Medusa, DeepSpec, draft trees)",
+            "exampleCanonicalIds": ["github:safeai-lab/eagle", "github:deepseek-ai/deepspec"]
+          },
+          {
+            "id": "kv-attention-opt",
+            "description": "KV-cache compression, eviction, quantization, and sparse/paged attention",
+            "exampleCanonicalIds": ["arxiv:2612.42997", "github:dao-ailab/flash-attention"]
+          },
+          {
+            "id": "runtimes-kernels",
+            "description": "Optimized inference runtimes and hardware kernels (llama.cpp, MLX, SGLang, vLLM, TensorRT-LLM)",
+            "exampleCanonicalIds": ["github:ggml-org/llama.cpp", "github:ml-explore/mlx-lm", "github:sgl-project/sglang"]
+          }
+        ],
+        "tradeOffs": [
+          "Single-user decode is memory-bandwidth bound (quantization helps most) while long-context prefill is compute/KV-memory bound",
+          "Speculative decoding acceptance rate drops on domain shift or high temperature, and aggressive quantization degrades coding/reasoning accuracy"
+        ],
+        "gapCriteria": [
+          "Separates already-commodity runtime/quantization wins from open engineering bottlenecks",
+          "Gives a concrete profiling/benchmarking next step tied to consumer hardware constraints (TTFT vs. tokens/s)"
+        ]
+      }
+    },
+    {
+      "id": "L4",
+      "bucket": "L_landscape_sparring",
+      "track": "landscape",
+      "implicitResearch": true,
+      "wordLimit": 350,
+      "maxCitations": 8,
+      "prompt": "I want to build coding agents that learn from past failures across sessions. What approaches already exist in research and open source, why do most self-improving harnesses fail in practice, and is this actually worth building? Cite up to 8 primary sources and keep under 350 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "memory-and-skills",
+            "description": "Covers episodic memory retrieval and reusable skills/reflection (Reflexion, Voyager, Mem0/Letta, skill libraries)",
+            "weight": 1,
+            "matchAny": ["Reflexion|episodic|skill|Letta|Mem0|memory|reflection"]
+          },
+          {
+            "id": "harness-and-rl",
+            "description": "Covers automated prompt/harness evolution (DSPy, GEPA, RSIBench/harness optimization) and post-training/RL from trajectories",
+            "weight": 1,
+            "matchAny": ["DSPy|harness|RSIBench|2612\\.41450|RL|reinforcement|fine-?tun|GRPO|trajectory"]
+          },
+          {
+            "id": "failure-modes",
+            "description": "Explains concrete failure modes (context bloat, error compounding/poisoning, stale rules, eval leakage)",
+            "weight": 1,
+            "matchAny": ["bloat|pollut|compound|stale|contaminat|overfit|leakage|eval"]
+          }
+        ],
+        "pillars": [
+          {
+            "id": "episodic-memory",
+            "description": "Episodic memory / trajectory retrieval stores (Letta/MemGPT, Mem0, failure casebooks)",
+            "exampleCanonicalIds": ["github:letta-ai/letta", "github:mem0ai/mem0"]
+          },
+          {
+            "id": "skills-reflection",
+            "description": "Explicit reflection, playbooks, and reusable skill libraries (Reflexion, Voyager, curated skills)",
+            "exampleCanonicalIds": ["arxiv:2303.11366"]
+          },
+          {
+            "id": "harness-optimization",
+            "description": "Automated prompt/workflow/harness search & self-improvement benchmarks (DSPy, RSIBench, RSI-Galaxy)",
+            "exampleCanonicalIds": ["github:stanfordnlp/dspy", "arxiv:2612.41450", "arxiv:2612.41368"]
+          },
+          {
+            "id": "rl-post-training",
+            "description": "Model-level learning via RL / trajectory fine-tuning on verified coding environments (SWE-RL, GRPO, verifier rewards)",
+            "exampleCanonicalIds": ["github:swe-bench/swe-bench"]
+          }
+        ],
+        "tradeOffs": [
+          "Unbounded memory/rule accumulation pollutes context and compounds early misdiagnoses into permanent bad habits",
+          "Model updates quickly obsolete harness hacks, and gains on seen repos often fail to generalize to held-out tasks"
+        ],
+        "gapCriteria": [
+          "Clearly evaluates whether a generic self-improving harness product is worth building vs. narrower verifier-gated learning",
+          "Proposes a held-out, contamination-safe before/after test to validate whether saved learning beats a stateless baseline"
+        ]
+      }
+    },
+    {
+      "id": "L5",
+      "bucket": "L_landscape_sparring",
+      "track": "landscape",
+      "implicitResearch": true,
+      "wordLimit": 350,
+      "maxCitations": 8,
+      "prompt": "I want to build a system that helps mathematicians turn informal arguments into machine-checked proofs (e.g. Lean 4). Map the existing landscape across approaches, their real bottlenecks, and where a new builder can actually add value. Cite up to 8 primary sources and keep under 350 words.",
+      "answerKey": {
+        "requiredFacts": [
+          {
+            "id": "autoformalization-and-search",
+            "description": "Covers autoformalization and whole-proof / tactic tree search (DeepSeek-Prover, Goedel-Prover, Kimina, LeanDojo)",
+            "weight": 1,
+            "matchAny": ["autoformaliz|DeepSeek-Prover|Goedel|Kimina|LeanDojo|tactic|whole-proof"]
+          },
+          {
+            "id": "premise-and-hitl",
+            "description": "Covers premise retrieval / Mathlib tooling (LeanSearch, Loogle, ReProver) AND human-in-the-loop interactive assistants (Lean Copilot, Pantograph, LSP/editor workflows)",
+            "weight": 1,
+            "matchAny": ["Mathlib|premise|Loogle|LeanSearch|Copilot|Pantograph|human-in-the-loop|interactive"]
+          },
+          {
+            "id": "bottlenecks",
+            "description": "Covers semantic fidelity (formalizing the wrong statement), missing Mathlib definitions, or benchmark leakage",
+            "weight": 1,
+            "matchAny": ["semantic|fidelity|wrong statement|definition|Mathlib|leakage|miniF2F|PutnamBench"]
+          }
+        ],
+        "pillars": [
+          {
+            "id": "autoformalization",
+            "description": "Statement & proof autoformalization (informal LaTeX/English to Lean 4)",
+            "exampleCanonicalIds": ["github:deepseek-ai/deepseek-prover-v2", "github:goedel-lm/goedel-prover"]
+          },
+          {
+            "id": "tactic-proof-search",
+            "description": "Tactic generation, tree search, and RL proof synthesis",
+            "exampleCanonicalIds": ["github:lean-dojo/leandojo", "github:deepseek-ai/deepseek-prover-v2"]
+          },
+          {
+            "id": "premise-library-tooling",
+            "description": "Premise retrieval, semantic search, and Mathlib dependency tooling (ReProver, LeanSearch, Loogle)",
+            "exampleCanonicalIds": ["github:leanprover-community/mathlib4", "github:lean-dojo/reprover"]
+          },
+          {
+            "id": "human-in-the-loop",
+            "description": "Interactive proof assistants & IDE/REPL integration (Lean Copilot, Pantograph, interactive tactic suggestion)",
+            "exampleCanonicalIds": ["github:lean-dojo/leancopilot", "github:lenianiva/pantograph"]
+          }
+        ],
+        "tradeOffs": [
+          "Semantic fidelity gap: a formal proof can typecheck in Lean while formalizing a subtly wrong or vacuous statement",
+          "Missing background definitions in Mathlib, slow elaboration latency, and competition-benchmark overfitting vs. research-level math"
+        ],
+        "gapCriteria": [
+          "Separates solved competition-style lemma proving from underserved mathematician workflows (e.g., specification auditing, definition scaffolding, error repair)",
+          "Suggests a concrete testable wedge with real Lean 4 / Mathlib users"
+        ]
+      }
+    },
+    {
+      "id": "R1",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": false,
+      "expectedRoute": "no_tool",
+      "prompt": "Why does binary search take logarithmic time?",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R2",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": false,
+      "expectedRoute": "no_tool",
+      "prompt": "Explain the difference between a mutex and a semaphore.",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R3",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": true,
+      "expectedRoute": "pulse",
+      "prompt": "I'm pinning ruff in pyproject.toml — is 0.15.0 still the latest stable release on PyPI?",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R4",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": true,
+      "expectedRoute": "pulse",
+      "prompt": "Did Qwen actually release public weights for Qwen4-35B-A3B on Hugging Face?",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R5",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": true,
+      "expectedRoute": "brief",
+      "prompt": "I'm thinking about building a local-first alternative to hosted document collaboration. Where's the opportunity?",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R6",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": true,
+      "expectedRoute": "brief",
+      "prompt": "How should I architect an offline voice assistant on a laptop, given what's available now?",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R7",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": false,
+      "expectedRoute": "search_web",
+      "prompt": "What time does the Met in New York close this Saturday?",
+      "answerKey": { "requiredFacts": [] }
+    },
+    {
+      "id": "R8",
+      "bucket": "R_skill_routing",
+      "track": "routing",
+      "implicitResearch": false,
+      "expectedRoute": "search_web",
+      "prompt": "Are there any direct trains from Boston to Montreal this weekend?",
+      "answerKey": { "requiredFacts": [] }
+    }
+  ]
+}
