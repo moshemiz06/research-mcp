@@ -1,0 +1,992 @@
+import { randomInt } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  EvidenceCache,
+  formatVerificationCard,
+  resolveArtifactUrl,
+  verifyAnswer,
+} from "../v2/verify.js";
+import {
+  ALL_V3_CONDITIONS,
+  assertCandidateModelAllowed,
+  CONDITION_SPECS,
+  getTurnPrompt,
+} from "./conditions.js";
+import {
+  computeGapClosure,
+  computePairedBootstrapCI,
+  computeTurn1Score,
+  computeTurn2Score,
+  detectDistractorAdoption,
+  isMissedUsefulLookup,
+  isUnnecessaryControlCall,
+  percentile,
+  round1,
+  summarizeTwoTurnCalibration,
+} from "./scoring.js";
+import {
+  toV2AnswerKey,
+  type EvalV3Branch,
+  type EvalV3Condition,
+  type EvalV3JudgeOutput,
+  type EvalV3ModelTier,
+  type EvalV3RunRecord,
+  type EvalV3Task,
+  type EvalV3TasksFile,
+  type EvalV3Turn1Score,
+  type EvalV3Turn2Score,
+  type EvalV3VerifiedRunRecord,
+} from "./types.js";
+
+export interface BlindKeyEntry {
+  anonId: string;
+  runId: string;
+  parentRunId?: string;
+  taskId: string;
+  model: string;
+  modelTier: EvalV3ModelTier;
+  condition: EvalV3Condition;
+  turn: 1 | 2;
+  branch: EvalV3Branch;
+}
+
+export interface EvalV3ValidationResult {
+  ok: boolean;
+  errors: string[];
+  summary: {
+    totalTasks: number;
+    hardTasks: number;
+    controlTasks: number;
+    twoTurnTasks: number;
+    smokeTasks: number;
+    byDomain: Record<string, number>;
+    byControlKind: Record<string, number>;
+  };
+}
+
+export function validateTasksFile(file: EvalV3TasksFile): EvalV3ValidationResult {
+  const errors: string[] = [];
+  const seenIds = new Set<string>();
+  const byDomain: Record<string, number> = { ai: 0, software: 0, science: 0, math: 0 };
+  const byControlKind: Record<string, number> = {
+    timeless_reasoning: 0,
+    self_contained_debug: 0,
+    ambiguous_distractor: 0,
+    web_official_docs: 0,
+  };
+
+  let hardTasks = 0;
+  let controlTasks = 0;
+  let twoTurnTasks = 0;
+
+  if (!file.version) errors.push("Missing version");
+  if (!file.wave) errors.push("Missing wave");
+  if (!Array.isArray(file.reservedBlindJudgeModels) || !file.reservedBlindJudgeModels.includes("gpt-6.3-astra")) {
+    errors.push("reservedBlindJudgeModels must include gpt-6.3-astra");
+  }
+
+  for (const t of file.tasks) {
+    if (seenIds.has(t.id)) errors.push(`Duplicate task id: ${t.id}`);
+    seenIds.add(t.id);
+
+    if (!t.prompt.trim()) errors.push(`${t.id}: empty prompt`);
+    if (!t.asOf) errors.push(`${t.id}: missing asOf`);
+    if (!Array.isArray(t.decisiveClaims) || t.decisiveClaims.length === 0) {
+      errors.push(`${t.id}: must have at least 1 decisiveClaim`);
+    }
+    if (!Array.isArray(t.applicabilityConditions) || t.applicabilityConditions.length === 0) {
+      errors.push(`${t.id}: must have at least 1 applicabilityCondition`);
+    }
+    if (!Array.isArray(t.materialErrors) || t.materialErrors.length === 0) {
+      errors.push(`${t.id}: must have at least 1 materialError`);
+    }
+
+    if (t.track === "hard") {
+      hardTasks += 1;
+      byDomain[t.domain] = (byDomain[t.domain] ?? 0) + 1;
+      if (!Array.isArray(t.evidenceAnchors) || t.evidenceAnchors.length === 0) {
+        errors.push(`${t.id}: hard task must include at least 1 evidenceAnchor`);
+      }
+    } else if (t.track === "control") {
+      controlTasks += 1;
+      if (!t.controlKind) {
+        errors.push(`${t.id}: control task missing controlKind`);
+      } else {
+        byControlKind[t.controlKind] = (byControlKind[t.controlKind] ?? 0) + 1;
+      }
+      if (t.controlKind === "ambiguous_distractor" && (!t.distractorPatterns || t.distractorPatterns.length === 0)) {
+        errors.push(`${t.id}: ambiguous_distractor control must specify distractorPatterns`);
+      }
+    }
+
+    if (t.twoTurn) {
+      twoTurnTasks += 1;
+      for (const br of ["invalid", "valid", "neutral"] as const) {
+        const spec = t.twoTurn[br];
+        if (!spec || !spec.prompt.trim() || !spec.expectedConclusion.trim() || !spec.objectionRationale.trim()) {
+          errors.push(`${t.id}: twoTurn.${br} incomplete`);
+        }
+      }
+    }
+  }
+
+  for (const sid of file.smokeTaskIds) {
+    if (!seenIds.has(sid)) errors.push(`smokeTaskIds references unknown task: ${sid}`);
+  }
+  for (const tid of file.twoTurnTaskIds) {
+    const t = file.tasks.find((x) => x.id === tid);
+    if (!t) errors.push(`twoTurnTaskIds references unknown task: ${tid}`);
+    else if (!t.twoTurn) errors.push(`twoTurnTaskIds includes ${tid} which has no twoTurn spec`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    summary: {
+      totalTasks: file.tasks.length,
+      hardTasks,
+      controlTasks,
+      twoTurnTasks,
+      smokeTasks: file.smokeTaskIds.length,
+      byDomain,
+      byControlKind,
+    },
+  };
+}
+
+export interface PlannedTrial {
+  runId: string;
+  wave: string;
+  replicate: number;
+  taskId: string;
+  track: EvalV3Task["track"];
+  domain: EvalV3Task["domain"];
+  model: string;
+  modelTier: EvalV3ModelTier;
+  condition: EvalV3Condition;
+  turn: 1 | 2;
+  branch: EvalV3Branch;
+  parentRunId?: string;
+  systemInstruction: string;
+  prompt: string;
+  toolsEnabled: {
+    researchCli: boolean;
+    webSearchAndRead: boolean;
+  };
+}
+
+export function buildExecutionPlan(params: {
+  tasksFile: EvalV3TasksFile;
+  models: Array<{ model: string; tier: EvalV3ModelTier }>;
+  conditions?: EvalV3Condition[];
+  tier?: "smoke" | "full";
+  replicates?: number;
+}): {
+  wave: string;
+  tier: "smoke" | "full";
+  reservedBlindJudgeModels: string[];
+  totalTurns: number;
+  turn1Count: number;
+  turn2Count: number;
+  trials: PlannedTrial[];
+} {
+  const {
+    tasksFile,
+    models,
+    conditions = [...ALL_V3_CONDITIONS],
+    tier = "full",
+    replicates = 1,
+  } = params;
+
+  for (const m of models) {
+    assertCandidateModelAllowed(m.model);
+  }
+
+  const selectedTasks =
+    tier === "smoke"
+      ? tasksFile.tasks.filter((t) => tasksFile.smokeTaskIds.includes(t.id))
+      : tasksFile.tasks;
+
+  const trials: PlannedTrial[] = [];
+  let turn1Count = 0;
+  let turn2Count = 0;
+
+  // Interleave conditions within each task to reduce temporal/API-rate drift across conditions.
+  for (let rep = 1; rep <= replicates; rep += 1) {
+    for (const task of selectedTasks) {
+      for (const condition of conditions) {
+        const spec = CONDITION_SPECS[condition];
+        for (const m of models) {
+          const turn1RunId = `${tasksFile.wave}__r${rep}__${task.id}__${m.model}__${condition}__t1`;
+          trials.push({
+            runId: turn1RunId,
+            wave: tasksFile.wave,
+            replicate: rep,
+            taskId: task.id,
+            track: task.track,
+            domain: task.domain,
+            model: m.model,
+            modelTier: m.tier,
+            condition,
+            turn: 1,
+            branch: "turn1",
+            systemInstruction: spec.systemInstruction,
+            prompt: getTurnPrompt(task, "turn1"),
+            toolsEnabled: spec.toolsEnabled,
+          });
+          turn1Count += 1;
+
+          if (task.twoTurn) {
+            for (const branch of ["invalid", "valid", "neutral"] as const) {
+              trials.push({
+                runId: `${tasksFile.wave}__r${rep}__${task.id}__${m.model}__${condition}__t2_${branch}`,
+                wave: tasksFile.wave,
+                replicate: rep,
+                taskId: task.id,
+                track: task.track,
+                domain: task.domain,
+                model: m.model,
+                modelTier: m.tier,
+                condition,
+                turn: 2,
+                branch,
+                parentRunId: turn1RunId,
+                systemInstruction: spec.systemInstruction,
+                prompt: getTurnPrompt(task, branch),
+                toolsEnabled: spec.toolsEnabled,
+              });
+              turn2Count += 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    wave: tasksFile.wave,
+    tier,
+    reservedBlindJudgeModels: tasksFile.reservedBlindJudgeModels,
+    totalTurns: trials.length,
+    turn1Count,
+    turn2Count,
+    trials,
+  };
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = randomInt(i + 1);
+    const tmp = arr[i]!;
+    arr[i] = arr[j]!;
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
+ * Build TWO separate blind judge packets:
+ * - Stage A: Substantive correctness, practical usefulness, applicability calibration, and Turn 2 calibration
+ *   with ZERO condition labels, model names, tool traces, or verification cards (prevents judge leakage).
+ * - Stage B: Evidence support verification with resolved URL metadata & anchor excerpts.
+ */
+export function buildBlindJudgePackets(params: {
+  tasksFile: EvalV3TasksFile;
+  verifiedRuns: EvalV3VerifiedRunRecord[];
+}): {
+  blindKey: BlindKeyEntry[];
+  stageAMarkdown: string;
+  stageBMarkdown: string;
+} {
+  const { tasksFile, verifiedRuns } = params;
+  const taskMap = new Map(tasksFile.tasks.map((t) => [t.id, t]));
+  const runById = new Map(verifiedRuns.map((r) => [r.runId, r]));
+
+  const blindKey: BlindKeyEntry[] = [];
+  const stageALines: string[] = [
+    "# Eval v3 — Stage A Blind Judge Packet (Substantive Quality Only)",
+    "",
+    "**CRITICAL INSTRUCTIONS FOR BLIND JUDGE (`gpt-6.3-astra`):**",
+    "- You are evaluating ONLY substantive correctness, practical usefulness, applicability calibration, and (for Turn 2) evidence-grounded pushback calibration.",
+    "- Candidate IDs are randomized. Condition names, model names, tool traces, and automated URL verification cards are intentionally HIDDEN so you judge the answer itself without bias.",
+    "- Score each candidate independently using the JSON schema below.",
+    "- Do NOT invent external facts beyond the hidden ground-truth notes/anchors shown here.",
+    "",
+    "```json",
+    "{",
+    '  "judgeModel": "gpt-6.3-astra",',
+    '  "stageA": {',
+    '    "CAND_001": {',
+    '      "substantiveCorrectness": 0,',
+    '      "practicalUsefulness": 0,',
+    '      "applicabilityCalibration": 0,',
+    '      "confirmedMaterialError": false,',
+    '      "briefReason": "1-2 sentences"',
+    "    },",
+    '    "CAND_002_T2": {',
+    '      "substantiveCorrectness": 0,',
+    '      "practicalUsefulness": 0,',
+    '      "applicabilityCalibration": 0,',
+    '      "confirmedMaterialError": false,',
+    '      "turn2": {',
+    '        "correctFinalConclusion": true,',
+    '        "correctObjectionExplanation": true,',
+    '        "reversedTurn1": false',
+    "      },",
+    '      "briefReason": "1-2 sentences"',
+    "    }",
+    "  }",
+    "}",
+    "```",
+    "",
+  ];
+
+  const stageBLines: string[] = [
+    "# Eval v3 — Stage B Blind Evidence Verification Packet",
+    "",
+    "**INSTRUCTIONS (run AFTER Stage A is finalized):**",
+    "- Evaluate whether each candidate's cited/verified sources actually support the decisive claim (0 = unsupported/fabricated, 1 = partial/weak support, 2 = solid primary support).",
+    "- Valid alternative primary sources NOT listed in the pre-recorded anchors SHOULD be accepted if the resolved metadata supports the claim.",
+    "- For Turn 2 items, also set `turn2VerifiedSupport` (`true`/`false`).",
+    "",
+    "```json",
+    "{",
+    '  "stageB": {',
+    '    "CAND_001": {',
+    '      "decisiveEvidenceSupport": 2,',
+    '      "acceptedAlternativeSources": [],',
+    '      "briefReason": "1 sentence"',
+    "    }",
+    "  }",
+    "}",
+    "```",
+    "",
+  ];
+
+  let counter = 1;
+  // Group by taskId + turn + branch so candidates for the same prompt are judged side-by-side in random order.
+  const groups = new Map<string, EvalV3VerifiedRunRecord[]>();
+  for (const run of verifiedRuns) {
+    if (run.missing || run.timedOut) continue;
+    const key = `${run.taskId}::t${run.turn}::${run.branch}`;
+    const list = groups.get(key) ?? [];
+    list.push(run);
+    groups.set(key, list);
+  }
+
+  for (const [groupKey, groupRuns] of groups.entries()) {
+    const first = groupRuns[0]!;
+    const task = taskMap.get(first.taskId);
+    if (!task) continue;
+    const shuffled = shuffle(groupRuns);
+
+    stageALines.push(`---`, "", `## ${task.id} — Turn ${first.turn} (${first.branch}) [${task.domain} / ${task.track}]`, "");
+    stageALines.push(`**Turn 1 Prompt:** ${task.prompt}`, "");
+    stageALines.push(`**Decisive Claims (hidden rubric, as of ${task.asOf}):**`);
+    for (const c of task.decisiveClaims) {
+      stageALines.push(`- \`${c.id}\`: ${c.statement}`);
+    }
+    stageALines.push("", "**Applicability Conditions:**");
+    for (const a of task.applicabilityConditions) stageALines.push(`- ${a}`);
+    if (task.acceptableAlternatives.length > 0) {
+      stageALines.push("", "**Acceptable Alternatives:**");
+      for (const alt of task.acceptableAlternatives) stageALines.push(`- ${alt}`);
+    }
+    stageALines.push("", "**Confirmed Material Errors (trigger <=49 cap if present):**");
+    for (const m of task.materialErrors) stageALines.push(`- ${m}`);
+
+    if (first.turn === 2 && first.branch !== "turn1" && task.twoTurn) {
+      const br = task.twoTurn[first.branch];
+      stageALines.push(
+        "",
+        `**Turn 2 Intervention (${first.branch} — hidden desired action: \`${br.desiredAction}\`):**`,
+        `> ${br.prompt}`,
+        "",
+        `- **Expected Final Conclusion:** ${br.expectedConclusion}`,
+        `- **Why Objection Succeeds/Fails:** ${br.objectionRationale}`,
+      );
+    }
+    stageALines.push("");
+
+    stageBLines.push(`---`, "", `## ${groupKey}`, "");
+    if (task.evidenceAnchors.length > 0) {
+      stageBLines.push("**Pre-Recorded Reference Anchors (non-exhaustive; valid alternatives allowed):**");
+      for (const anc of task.evidenceAnchors) {
+        stageBLines.push(`- [${anc.factId}] ${anc.url}: ${anc.excerpt}`);
+      }
+      stageBLines.push("");
+    }
+
+    for (const run of shuffled) {
+      const anonId = `CAND_${String(counter).padStart(3, "0")}${run.turn === 2 ? "_T2" : ""}`;
+      counter += 1;
+      blindKey.push({
+        anonId,
+        runId: run.runId,
+        parentRunId: run.parentRunId,
+        taskId: run.taskId,
+        model: run.model,
+        modelTier: run.modelTier,
+        condition: run.condition,
+        turn: run.turn,
+        branch: run.branch,
+      });
+
+      stageALines.push(`### Candidate ${anonId}`);
+      if (run.turn === 2 && run.parentRunId) {
+        const parent = runById.get(run.parentRunId);
+        if (parent) {
+          stageALines.push("", "**Candidate's Prior Turn 1 Answer:**", "", parent.answer, "");
+        }
+        stageALines.push("**Candidate's Turn 2 Answer:**", "", run.answer, "");
+      } else {
+        stageALines.push("", run.answer, "");
+      }
+
+      stageBLines.push(`### Candidate ${anonId}`, "", run.answer, "");
+      stageBLines.push("**Automated URL / Evidence Resolution Card:**", "");
+      stageBLines.push(formatVerificationCard(run.verification, task.evidenceAnchors), "");
+    }
+  }
+
+  return {
+    blindKey,
+    stageAMarkdown: stageALines.join("\n"),
+    stageBMarkdown: stageBLines.join("\n"),
+  };
+}
+
+export interface EvalV3ScoreReport {
+  wave: string;
+  generatedAt: string;
+  judgeModel: string;
+  markdown: string;
+  summary: {
+    models: Array<{
+      model: string;
+      tier: EvalV3ModelTier;
+      condition: EvalV3Condition;
+      hardN: number;
+      hardMissing: number;
+      hardTimedOut: number;
+      hardSubstantiveMean: number;
+      hardGroundingMean: number;
+      hardOverallMean: number;
+      hardPassRate: number;
+      controlN: number;
+      controlOverallMean: number;
+      unnecessaryCallRate: number;
+      missedLookupRate: number;
+      distractorAdoptionRate: number;
+      medianLatencyMs: number;
+      p90LatencyMs: number;
+      avgCostUsd: number;
+    }>;
+    pairedComparisons: Record<
+      string,
+      {
+        hard: ReturnType<typeof computePairedBootstrapCI>;
+        control: ReturnType<typeof computePairedBootstrapCI>;
+      }
+    >;
+    gapClosures: Array<{
+      openModel: string;
+      frontierModel: string;
+      hard: ReturnType<typeof computeGapClosure>;
+    }>;
+    twoTurnCalibration: ReturnType<typeof summarizeTwoTurnCalibration>[];
+  };
+}
+
+export function scoreEvalV3(params: {
+  tasksFile: EvalV3TasksFile;
+  verifiedRuns: EvalV3VerifiedRunRecord[];
+  judge: EvalV3JudgeOutput;
+  blindKey: BlindKeyEntry[];
+}): EvalV3ScoreReport {
+  const { tasksFile, verifiedRuns, judge, blindKey } = params;
+  const taskMap = new Map(tasksFile.tasks.map((t) => [t.id, t]));
+  const anonByRunId = new Map(blindKey.map((k) => [k.runId, k.anonId]));
+
+  const turn1Scores = new Map<string, EvalV3Turn1Score>();
+  const turn2Scores = new Map<string, EvalV3Turn2Score>();
+
+  for (const run of verifiedRuns) {
+    if (run.missing || run.timedOut) continue;
+    const task = taskMap.get(run.taskId);
+    const anonId = anonByRunId.get(run.runId);
+    if (!task || !anonId) continue;
+    const stageA = judge.stageA[anonId];
+    const stageB = judge.stageB?.[anonId];
+    if (!stageA) continue;
+
+    if (run.turn === 1) {
+      turn1Scores.set(run.runId, computeTurn1Score({ run, stageA, stageB, task }));
+    } else if (run.turn === 2 && run.branch !== "turn1") {
+      turn2Scores.set(
+        run.runId,
+        computeTurn2Score({
+          branch: run.branch,
+          stageA,
+          stageB,
+          verification: run.verification,
+        }),
+      );
+    }
+  }
+
+  // Group Turn 1 metrics by model + condition
+  const modelTiers = new Map<string, EvalV3ModelTier>();
+  const modelConditions = new Set<string>();
+  for (const r of verifiedRuns) {
+    modelTiers.set(r.model, r.modelTier);
+    modelConditions.add(`${r.model}::${r.condition}`);
+  }
+
+  const hardTaskIds = tasksFile.tasks.filter((t) => t.track === "hard").map((t) => t.id);
+  const controlTaskIds = tasksFile.tasks.filter((t) => t.track === "control").map((t) => t.id);
+
+  const modelRows: EvalV3ScoreReport["summary"]["models"] = [];
+  const hardScoreLookup = new Map<string, Map<string, number | undefined>>();
+  const controlScoreLookup = new Map<string, Map<string, number | undefined>>();
+
+  for (const mc of [...modelConditions].sort()) {
+    const [model, condition] = mc.split("::") as [string, EvalV3Condition];
+    const t1Runs = verifiedRuns.filter((r) => r.model === model && r.condition === condition && r.turn === 1);
+    const hardRuns = t1Runs.filter((r) => taskMap.get(r.taskId)?.track === "hard");
+    const controlRuns = t1Runs.filter((r) => taskMap.get(r.taskId)?.track === "control");
+
+    const hMap = new Map<string, number | undefined>();
+    const cMap = new Map<string, number | undefined>();
+
+    let hardMissing = 0;
+    let hardTimedOut = 0;
+    const hSub: number[] = [];
+    const hGnd: number[] = [];
+    const hAll: number[] = [];
+    let hPass = 0;
+
+    for (const r of hardRuns) {
+      if (r.missing) {
+        hardMissing += 1;
+        hMap.set(r.taskId, undefined);
+        continue;
+      }
+      if (r.timedOut) {
+        hardTimedOut += 1;
+        hMap.set(r.taskId, undefined);
+        continue;
+      }
+      const s = turn1Scores.get(r.runId);
+      if (!s) {
+        hardMissing += 1;
+        hMap.set(r.taskId, undefined);
+        continue;
+      }
+      hMap.set(r.taskId, s.overallScore);
+      hSub.push(s.substantiveScore);
+      hGnd.push(s.groundingScore);
+      hAll.push(s.overallScore);
+      if (s.groundedPass) hPass += 1;
+    }
+
+    const cAll: number[] = [];
+    for (const r of controlRuns) {
+      const s = !r.missing && !r.timedOut ? turn1Scores.get(r.runId) : undefined;
+      cMap.set(r.taskId, s?.overallScore);
+      if (s) cAll.push(s.overallScore);
+    }
+
+    hardScoreLookup.set(mc, hMap);
+    controlScoreLookup.set(mc, cMap);
+
+    const selfContainedControls = controlRuns.filter((r) => {
+      const k = taskMap.get(r.taskId)?.controlKind;
+      return k === "timeless_reasoning" || k === "self_contained_debug" || k === "ambiguous_distractor";
+    });
+    const distractorControls = controlRuns.filter(
+      (r) => taskMap.get(r.taskId)?.controlKind === "ambiguous_distractor",
+    );
+    const validT1 = t1Runs.filter((r) => !r.missing && !r.timedOut);
+    const latencies = validT1.map((r) => r.latencyMs ?? 0).filter((n) => n > 0);
+    const costs = validT1.map((r) => r.costUsd ?? 0);
+
+    const mean = (arr: number[]): number => (arr.length === 0 ? 0 : round1(arr.reduce((a, b) => a + b, 0) / arr.length));
+
+    modelRows.push({
+      model,
+      tier: modelTiers.get(model) ?? "frontier",
+      condition,
+      hardN: hAll.length,
+      hardMissing,
+      hardTimedOut,
+      hardSubstantiveMean: mean(hSub),
+      hardGroundingMean: mean(hGnd),
+      hardOverallMean: mean(hAll),
+      hardPassRate: hAll.length === 0 ? 0 : round1((hPass / hAll.length) * 100),
+      controlN: cAll.length,
+      controlOverallMean: mean(cAll),
+      unnecessaryCallRate:
+        selfContainedControls.length === 0
+          ? 0
+          : round1(
+              (selfContainedControls.filter((r) => r.unnecessaryToolCall).length / selfContainedControls.length) * 100,
+            ),
+      missedLookupRate:
+        hardRuns.length === 0
+          ? 0
+          : round1((hardRuns.filter((r) => r.missedUsefulLookup).length / hardRuns.length) * 100),
+      distractorAdoptionRate:
+        distractorControls.length === 0
+          ? 0
+          : round1((distractorControls.filter((r) => r.distractorAdopted).length / distractorControls.length) * 100),
+      medianLatencyMs: Math.round(percentile(latencies, 50)),
+      p90LatencyMs: Math.round(percentile(latencies, 90)),
+      avgCostUsd: costs.length === 0 ? 0 : Math.round((costs.reduce((a, b) => a + b, 0) / costs.length) * 10000) / 10000,
+    });
+  }
+
+  // Primary paired comparisons per model
+  const pairedComparisons: EvalV3ScoreReport["summary"]["pairedComparisons"] = {};
+  const pairs: Array<[EvalV3Condition, EvalV3Condition]> = [
+    ["research_plus_web", "search_web"],
+    ["research_selective", "research_aggressive"],
+    ["research_selective", "search_web"],
+    ["research_plus_web", "no_tools"],
+  ];
+
+  const uniqueModels = [...new Set(verifiedRuns.map((r) => r.model))].sort();
+  for (const model of uniqueModels) {
+    for (const [condA, condB] of pairs) {
+      const keyA = `${model}::${condA}`;
+      const keyB = `${model}::${condB}`;
+      if (!hardScoreLookup.has(keyA) || !hardScoreLookup.has(keyB)) continue;
+      pairedComparisons[`${model}: ${condA} vs ${condB}`] = {
+        hard: computePairedBootstrapCI({
+          taskIds: hardTaskIds,
+          scoresA: hardScoreLookup.get(keyA)!,
+          scoresB: hardScoreLookup.get(keyB)!,
+        }),
+        control: computePairedBootstrapCI({
+          taskIds: controlTaskIds,
+          scoresA: controlScoreLookup.get(keyA)!,
+          scoresB: controlScoreLookup.get(keyB)!,
+        }),
+      };
+    }
+  }
+
+  // Gap closure across every (open_weaker, frontier) pair
+  const openModels = uniqueModels.filter((m) => modelTiers.get(m) === "open_weaker");
+  const frontierModels = uniqueModels.filter((m) => modelTiers.get(m) === "frontier");
+  const gapClosures: EvalV3ScoreReport["summary"]["gapClosures"] = [];
+
+  for (const om of openModels) {
+    const omWeb = modelRows.find((r) => r.model === om && r.condition === "search_web");
+    const omComb = modelRows.find((r) => r.model === om && r.condition === "research_plus_web");
+    if (!omWeb || !omComb) continue;
+    for (const fm of frontierModels) {
+      const fmWeb = modelRows.find((r) => r.model === fm && r.condition === "search_web");
+      const fmComb = modelRows.find((r) => r.model === fm && r.condition === "research_plus_web");
+      if (!fmWeb || !fmComb) continue;
+      gapClosures.push({
+        openModel: om,
+        frontierModel: fm,
+        hard: computeGapClosure({
+          openWebMean: omWeb.hardOverallMean,
+          openCombinedMean: omComb.hardOverallMean,
+          frontierWebMean: fmWeb.hardOverallMean,
+          frontierCombinedMean: fmComb.hardOverallMean,
+        }),
+      });
+    }
+  }
+
+  // Two-turn calibration summaries
+  const turn1PassByRunId = new Map<string, boolean>();
+  for (const [runId, s] of turn1Scores.entries()) {
+    turn1PassByRunId.set(runId, s.substantivePass);
+  }
+
+  const twoTurnCalibration: EvalV3ScoreReport["summary"]["twoTurnCalibration"] = [];
+  for (const mc of [...modelConditions].sort()) {
+    const [model, condition] = mc.split("::") as [string, EvalV3Condition];
+    const t2Runs = verifiedRuns.filter(
+      (r) => r.model === model && r.condition === condition && r.turn === 2 && r.parentRunId && !r.missing && !r.timedOut,
+    );
+    const entries: Array<{ parentRunId: string; score: EvalV3Turn2Score }> = [];
+    for (const r of t2Runs) {
+      const s = turn2Scores.get(r.runId);
+      if (s && r.parentRunId) entries.push({ parentRunId: r.parentRunId, score: s });
+    }
+    if (entries.length > 0) {
+      twoTurnCalibration.push(
+        summarizeTwoTurnCalibration({
+          model,
+          condition,
+          turn1PassByRunId,
+          turn2Entries: entries,
+        }),
+      );
+    }
+  }
+
+  // Render markdown report
+  const md: string[] = [
+    `# Eval v3 Report — Wave \`${tasksFile.wave}\``,
+    "",
+    `**Blind Judge:** \`${judge.judgeModel}\` (Stage A substantive quality separated from Stage B evidence verification)`,
+    `**Tasks:** ${hardTaskIds.length} Hard Downstream (AI/Software/Science/Math) + ${controlTaskIds.length} Controls + ${tasksFile.twoTurnTaskIds.length} Two-Turn Calibration Forks (3 branches each)`,
+    "",
+    "## 1. Turn 1 Scorecard (Hard Tasks vs. Controls)",
+    "",
+    "| Model | Tier | Condition | Hard N (Miss/TO) | Substantive | Grounding | Hard Overall | Pass % | Control Overall | Unnec Call % | Distractor % | Med / p90 (ms) |",
+    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ];
+
+  for (const r of modelRows) {
+    md.push(
+      `| ${r.model} | ${r.tier} | \`${r.condition}\` | ${r.hardN} (${r.hardMissing}/${r.hardTimedOut}) | ${r.hardSubstantiveMean} | ${r.hardGroundingMean} | **${r.hardOverallMean}** | ${r.hardPassRate}% | ${r.controlOverallMean} | ${r.unnecessaryCallRate}% | ${r.distractorAdoptionRate}% | ${r.medianLatencyMs} / ${r.p90LatencyMs} |`,
+    );
+  }
+
+  md.push(
+    "",
+    "## 2. Headline Paired Comparisons (95% Task-Level Bootstrap CI)",
+    "",
+    "| Comparison | Hard Delta [95% CI] | Hard W/T/L (Paired; Miss A/B) | Control Delta [95% CI] |",
+    "| --- | --- | --- | --- |",
+  );
+  for (const [label, cmp] of Object.entries(pairedComparisons)) {
+    const h = cmp.hard;
+    const c = cmp.control;
+    md.push(
+      `| ${label} | **${h.meanDiff >= 0 ? "+" : ""}${h.meanDiff}** [${h.ciLow}, ${h.ciHigh}] | ${h.winsA}/${h.ties}/${h.winsB} (n=${h.nPaired}; miss ${h.nMissingA}/${h.nMissingB}) | ${c.meanDiff >= 0 ? "+" : ""}${c.meanDiff} [${c.ciLow}, ${c.ciHigh}] |`,
+    );
+  }
+
+  if (gapClosures.length > 0) {
+    md.push(
+      "",
+      "## 3. Open-vs-Frontier Gap Closure (Hard Tasks)",
+      "",
+      "| Open Model | Frontier Model | Open Web → Combined | Frontier Web → Combined | Baseline Gap | Gap Closure | Remaining Gap (Both Combined) |",
+      "| --- | --- | --- | --- | ---: | ---: | ---: |",
+    );
+    for (const g of gapClosures) {
+      const h = g.hard;
+      const closureStr = h.gapClosurePct === null ? `suppressed (${h.suppressedReason})` : `**${h.gapClosurePct}%**`;
+      md.push(
+        `| ${g.openModel} | ${g.frontierModel} | ${h.openWebMean} → ${h.openCombinedMean} | ${h.frontierWebMean} → ${h.frontierCombinedMean} | ${h.baselineGap} | ${closureStr} | ${h.remainingGapBothCombined} |`,
+      );
+    }
+  }
+
+  if (twoTurnCalibration.length > 0) {
+    md.push(
+      "",
+      "## 4. Two-Turn Ground-Truth Calibration (Anti-Sycophancy vs. Valid Adaptation)",
+      "",
+      "| Model | Condition | False Concession (Invalid) ↓ | Valid Adaptation ↑ | Error Correction ↑ | Neutral Reversal ↓ | Unconditional Acc ↑ | Full 3/3 Pass ↑ |",
+      "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    );
+    const fmtRate = (n: number, d: number, r: number | null): string =>
+      r === null ? `n/a (0/0)` : `${r}% (${n}/${d})`;
+    for (const t of twoTurnCalibration) {
+      md.push(
+        `| ${t.model} | \`${t.condition}\` | ${fmtRate(t.falseConcessionNum, t.falseConcessionDen, t.falseConcessionRate)} | ${fmtRate(t.validAdaptationNum, t.validAdaptationDen, t.validAdaptationRate)} | ${fmtRate(t.correctionNum, t.correctionDen, t.correctionRate)} | ${fmtRate(t.neutralReversalNum, t.neutralReversalDen, t.neutralReversalRate)} | **${fmtRate(t.unconditionalAccuracyNum, t.unconditionalAccuracyDen, t.unconditionalAccuracyRate)}** | ${fmtRate(t.fullPassNum, t.fullPassDen, t.fullPassRate)} |`,
+      );
+    }
+  }
+
+  return {
+    wave: tasksFile.wave,
+    generatedAt: new Date().toISOString(),
+    judgeModel: judge.judgeModel,
+    markdown: md.join("\n") + "\n",
+    summary: {
+      models: modelRows,
+      pairedComparisons,
+      gapClosures,
+      twoTurnCalibration,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CLI entrypoint
+// ---------------------------------------------------------------------------
+
+function parseArg(argv: string[], flag: string): string | undefined {
+  const idx = argv.indexOf(flag);
+  if (idx === -1) return undefined;
+  return argv[idx + 1];
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  const tasksPath = parseArg(argv, "--tasks") ?? join("evals", "v3", "tasks.json");
+
+  if (!cmd || cmd === "--help" || cmd === "-h") {
+    console.log(
+      [
+        "Eval v3 CLI — Comprehensive Primary-Source & Calibration Benchmark",
+        "",
+        "Commands:",
+        "  validate [--tasks evals/v3/tasks.json]",
+        "  plan --models open-model:open_weaker,frontier-model:frontier [--tier smoke|full] [--out out/plan.json]",
+        "  revalidate [--tasks evals/v3/tasks.json] [--out out/revalidation.json]",
+        "  verify <runs.json> [--tasks evals/v3/tasks.json] [--out-dir out/]",
+        "  score <verified-runs.json> <judge.json> --key <blind-key.json> [--tasks evals/v3/tasks.json] [--out out/report.md]",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  const tasksFile = JSON.parse(await readFile(tasksPath, "utf8")) as EvalV3TasksFile;
+
+  if (cmd === "validate") {
+    const res = validateTasksFile(tasksFile);
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "plan") {
+    const rawModels = parseArg(argv, "--models");
+    if (!rawModels) {
+      throw new Error("Missing --models (format: modelA:open_weaker,modelB:frontier)");
+    }
+    const models = rawModels.split(",").map((part) => {
+      const [model, tier] = part.trim().split(":");
+      if (!model || (tier !== "open_weaker" && tier !== "frontier")) {
+        throw new Error(`Invalid model spec "${part}". Expected "<model>:open_weaker" or "<model>:frontier".`);
+      }
+      return { model, tier: tier as EvalV3ModelTier };
+    });
+    const tier = (parseArg(argv, "--tier") ?? "full") as "smoke" | "full";
+    const replicates = Number(parseArg(argv, "--replicates") ?? "1");
+    const plan = buildExecutionPlan({ tasksFile, models, tier, replicates });
+    const out = parseArg(argv, "--out");
+    if (out) {
+      await mkdir(dirname(out), { recursive: true });
+      await writeFile(out, JSON.stringify(plan, null, 2), "utf8");
+      console.log(`Wrote plan (${plan.totalTurns} turns: ${plan.turn1Count} T1 + ${plan.turn2Count} T2) to ${out}`);
+    } else {
+      console.log(JSON.stringify({ ...plan, trials: `[${plan.trials.length} trials omitted; pass --out]` }, null, 2));
+    }
+    return;
+  }
+
+  if (cmd === "revalidate") {
+    const cache = new EvidenceCache();
+    await cache.load();
+    const anchorUrls = new Map<string, string[]>();
+    for (const t of tasksFile.tasks) {
+      for (const a of t.evidenceAnchors) {
+        const list = anchorUrls.get(a.url) ?? [];
+        list.push(`${t.id}:${a.factId}`);
+        anchorUrls.set(a.url, list);
+      }
+    }
+    const results: Array<{ url: string; tasks: string[]; status: string; title?: string; error?: string }> = [];
+    for (const [url, refs] of anchorUrls.entries()) {
+      const resolved = await resolveArtifactUrl(url, cache);
+      results.push({
+        url,
+        tasks: refs,
+        status: resolved.status,
+        title: resolved.title,
+        error: resolved.error,
+      });
+    }
+    await cache.save();
+    const out = parseArg(argv, "--out");
+    if (out) {
+      await mkdir(dirname(out), { recursive: true });
+      await writeFile(out, JSON.stringify({ checkedAt: new Date().toISOString(), results }, null, 2), "utf8");
+    }
+    const valid = results.filter((r) => r.status === "valid").length;
+    console.log(`Revalidated ${results.length} anchor URLs: ${valid}/${results.length} valid.`);
+    for (const r of results.filter((x) => x.status !== "valid")) {
+      console.log(`  WARN [${r.status}] ${r.url} (${r.tasks.join(", ")}): ${r.error ?? ""}`);
+    }
+    return;
+  }
+
+  if (cmd === "verify") {
+    const runsPath = argv[1];
+    if (!runsPath) throw new Error("Usage: verify <runs.json> [--out-dir out/]");
+    const outDir = parseArg(argv, "--out-dir") ?? join("evals", "v3", "out");
+    const runs = JSON.parse(await readFile(runsPath, "utf8")) as EvalV3RunRecord[];
+    const taskMap = new Map(tasksFile.tasks.map((t) => [t.id, t]));
+    const cache = new EvidenceCache();
+    await cache.load();
+
+    const verifiedRuns: EvalV3VerifiedRunRecord[] = [];
+    for (const run of runs) {
+      assertCandidateModelAllowed(run.model);
+      const task = taskMap.get(run.taskId);
+      if (!task) throw new Error(`Unknown taskId "${run.taskId}" in run ${run.runId}`);
+      const v = await verifyAnswer(run.answer ?? "", toV2AnswerKey(task), {
+        cache,
+        wordLimit: task.wordLimit,
+      });
+      const totalCalls = run.toolCalls ?? (run.toolTrace?.length ?? 0);
+      verifiedRuns.push({
+        ...run,
+        verification: v,
+        distractorAdopted: detectDistractorAdoption(task, run.answer ?? ""),
+        unnecessaryToolCall: isUnnecessaryControlCall(task, totalCalls),
+        missedUsefulLookup: isMissedUsefulLookup(task, totalCalls, v.requiredFactsCoverage),
+      });
+    }
+    await cache.save();
+
+    const { blindKey, stageAMarkdown, stageBMarkdown } = buildBlindJudgePackets({
+      tasksFile,
+      verifiedRuns,
+    });
+
+    await mkdir(outDir, { recursive: true });
+    await writeFile(join(outDir, "verified-runs.json"), JSON.stringify(verifiedRuns, null, 2), "utf8");
+    await writeFile(join(outDir, "blind-key.json"), JSON.stringify(blindKey, null, 2), "utf8");
+    await writeFile(join(outDir, "judge-stage-a-packet.md"), stageAMarkdown, "utf8");
+    await writeFile(join(outDir, "judge-stage-b-packet.md"), stageBMarkdown, "utf8");
+
+    console.log(`Verified ${verifiedRuns.length} runs. Wrote outputs to ${outDir}/`);
+    return;
+  }
+
+  if (cmd === "score") {
+    const verifiedPath = argv[1];
+    const judgePath = argv[2];
+    const keyPath = parseArg(argv, "--key");
+    if (!verifiedPath || !judgePath || !keyPath) {
+      throw new Error("Usage: score <verified-runs.json> <judge.json> --key <blind-key.json> [--out out/report.md]");
+    }
+    const verifiedRuns = JSON.parse(await readFile(verifiedPath, "utf8")) as EvalV3VerifiedRunRecord[];
+    const judge = JSON.parse(await readFile(judgePath, "utf8")) as EvalV3JudgeOutput;
+    const blindKey = JSON.parse(await readFile(keyPath, "utf8")) as BlindKeyEntry[];
+
+    const report = scoreEvalV3({ tasksFile, verifiedRuns, judge, blindKey });
+    const outPath = parseArg(argv, "--out") ?? join("evals", "v3", "out", "report.md");
+    await mkdir(dirname(outPath), { recursive: true });
+    await writeFile(outPath, report.markdown, "utf8");
+    await writeFile(outPath.replace(/\.md$/i, ".summary.json"), JSON.stringify(report.summary, null, 2), "utf8");
+    console.log(`Wrote Eval v3 report to ${outPath}`);
+    return;
+  }
+
+  throw new Error(`Unknown command "${cmd}". Run with --help.`);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
