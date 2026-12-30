@@ -12,14 +12,6 @@ import type {
   ResearchSearchOutput,
   TrendingOutput,
 } from "./core/engine.js";
-import type {
-  BookmarkMatch,
-  SaveBookmarkResult,
-  SavedBookmark,
-  SearchBookmarksResult,
-  SyncBookmarksResult,
-} from "./core/bookmarks.js";
-import type { RadarOutput, WatchTopic } from "./core/radar.js";
 
 function formatMetrics(metrics: ArtifactMetrics): string {
   const parts: string[] = [];
@@ -126,10 +118,6 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
     lines.push(
       `\n_Optional unconfigured sources skipped: ${output.skippedUnconfigured.join(", ")} (call \`list_sources\` for setup hints)._`,
     );
-  }
-
-  if (output.savedBookmarks && output.savedBookmarks.length > 0) {
-    lines.push(...formatSavedBookmarksInlineSection(output.savedBookmarks));
   }
 
   if (output.clusters.length === 0) {
@@ -366,10 +354,6 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     for (const w of brief.warnings.slice(0, 4)) headerLines.push(`- ${w}`);
   }
 
-  if (brief.savedBookmarks && brief.savedBookmarks.length > 0) {
-    headerLines.push(...formatSavedBookmarksInlineSection(brief.savedBookmarks));
-  }
-
   // Build categorized bird's-eye Landscape Map covering all returned items (beyond just the top 3!)
   const headerText = headerLines.join("\n");
   const landscapeBudget = Math.floor(budget * 0.44);
@@ -497,60 +481,6 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
   return output;
 }
 
-export function formatRadarOutput(radar: RadarOutput): string {
-  const lines: string[] = [];
-  lines.push(`# Research Radar (${radar.checkedAt.slice(0, 10)})`);
-  if (radar.reports.length === 0) {
-    lines.push(
-      "\nNo saved watch topics yet. Add one with `research watch add \"agent orchestration\"` or pass a topic directly (`research radar \"agent orchestration\"`).",
-    );
-    return lines.join("\n");
-  }
-  lines.push(
-    `Found **${radar.totalNew}** new unseen item(s) across **${radar.reports.length}** topic(s)${radar.markedSeen ? " (marked as seen)" : " (peek mode — not marked seen)"}.`,
-  );
-
-  for (const report of radar.reports) {
-    lines.push(
-      `\n## Watch: "${report.watch.query}" (\`${report.watch.id}\`, domain: ${report.watch.domain}, window: ${report.watch.recency})`,
-    );
-    if (report.allSourcesFailed) {
-      lines.push("**Check failed — all sources returned errors (lastCheckedAt not advanced):**");
-      for (const w of report.warnings) lines.push(`- ${w}`);
-      continue;
-    }
-    lines.push(
-      `New: **${report.newClusters.length}** | Already seen: ${report.skippedSeenCount}`,
-    );
-    if (report.warnings.length > 0) {
-      lines.push(`_Partial source warnings: ${report.warnings.join("; ")}_`);
-    }
-    if (report.newClusters.length === 0) {
-      lines.push("_Nothing new since last check._");
-      continue;
-    }
-    lines.push("");
-    for (const [i, c] of report.newClusters.entries()) {
-      lines.push(formatCluster(c, i));
-      lines.push("");
-    }
-  }
-  return lines.join("\n");
-}
-
-export function formatWatchList(watches: WatchTopic[]): string {
-  if (watches.length === 0) {
-    return 'No watched topics yet. Add one with: `research watch add "<query>"`';
-  }
-  const lines = ["# Watched Research Topics\n"];
-  for (const w of watches) {
-    lines.push(
-      `- **${w.query}** (\`${w.id}\`) — domain: ${w.domain}, recency: ${w.recency}${w.includeX ? ", +X" : ""}${w.lastCheckedAt ? `, last checked: ${w.lastCheckedAt.slice(0, 10)}` : ", never checked"}`,
-    );
-  }
-  return lines.join("\n");
-}
-
 export function formatSourcesOutput(statuses: AdapterStatus[]): string {
   const lines: string[] = [];
   lines.push("# Configured Research Sources\n");
@@ -561,117 +491,6 @@ export function formatSourcesOutput(statuses: AdapterStatus[]): string {
     if (s.reason) lines.push(`  - Status: ${s.reason}`);
     lines.push(`  - Domains: ${s.domains.join(", ")}`);
     if (s.setupHint) lines.push(`  - Setup: ${s.setupHint}`);
-  }
-  return lines.join("\n");
-}
-
-function formatBookmarkCard(b: SavedBookmark, index?: number): string {
-  const prefix = index !== undefined ? `### ${index + 1}. ` : "## ";
-  const metaBits = [
-    `[${b.kind}]`,
-    b.source,
-    `origin: ${b.origin}`,
-    b.project ? `project: ${b.project}` : null,
-    `saved ${formatDate(b.savedAt)}`,
-  ].filter(Boolean);
-
-  const lines: string[] = [];
-  lines.push(`${prefix}${b.title}`);
-  lines.push(`- **ID**: \`${b.id}\` | **URL**: ${b.url}`);
-  lines.push(`- **Meta**: ${metaBits.join(" | ")}`);
-  if (b.note) {
-    lines.push(`- **Note**: ${b.note}`);
-  }
-  if (b.summary) {
-    lines.push(`- **Summary**: ${b.summary}`);
-  }
-  if (b.tags.length > 0) {
-    lines.push(`- **Tags**: ${b.tags.join(", ")}`);
-  }
-  const notableLinks = b.linkedArtifacts
-    .filter((l) => l.url !== b.url && l.type !== "other")
-    .slice(0, 5);
-  if (notableLinks.length > 0) {
-    lines.push(
-      `- **Linked**: ${notableLinks.map((l) => `${l.label || l.type}: ${l.url}`).join(" | ")}`,
-    );
-  }
-  return lines.join("\n");
-}
-
-function formatSavedBookmarksInlineSection(matches: BookmarkMatch[]): string[] {
-  const lines: string[] = ["\n## From Your Saved Bookmarks"];
-  for (const { bookmark: b } of matches) {
-    const bits = [
-      b.project ? `project: ${b.project}` : null,
-      b.tags.length > 0 ? `tags: ${b.tags.slice(0, 5).join(", ")}` : null,
-      b.origin !== "manual" ? b.origin : null,
-    ].filter(Boolean);
-    lines.push(`- **${b.title}** (\`${b.id}\`) — ${b.url}${bits.length ? ` _(${bits.join(" · ")})_` : ""}`);
-    if (b.note) lines.push(`  - Note: ${b.note}`);
-    else if (b.summary) lines.push(`  - ${b.summary.slice(0, 200)}`);
-  }
-  return lines;
-}
-
-export function formatSaveBookmarkOutput(result: SaveBookmarkResult): string {
-  const action = result.created ? "Saved bookmark" : "Updated bookmark";
-  const lines: string[] = [`# ${action}`];
-  if (result.warning) {
-    lines.push(`_Note: ${result.warning}_`);
-  }
-  lines.push("");
-  lines.push(formatBookmarkCard(result.bookmark));
-  return lines.join("\n");
-}
-
-export function formatSearchBookmarksOutput(result: SearchBookmarksResult): string {
-  const lines: string[] = [];
-  lines.push(
-    result.query
-      ? `# Saved Bookmarks matching "${result.query}"`
-      : "# Saved Bookmarks",
-  );
-  lines.push(`Showing **${result.matches.length}** of **${result.totalStored}** saved bookmark(s).`);
-
-  if (result.matches.length === 0) {
-    lines.push(
-      result.totalStored === 0
-        ? "\nNo saved bookmarks yet. Save one with `research save <url-or-id> [note]` or sync stars with `research sync-bookmarks`."
-        : "\nNo saved bookmarks matched your query/filters.",
-    );
-    return lines.join("\n");
-  }
-
-  lines.push("");
-  for (const [idx, match] of result.matches.entries()) {
-    lines.push(formatBookmarkCard(match.bookmark, idx));
-    lines.push("");
-  }
-  return lines.join("\n");
-}
-
-export function formatRemoveBookmarkOutput(
-  removed: SavedBookmark | undefined,
-  target: string,
-): string {
-  if (!removed) {
-    return `No saved bookmark matching "${target}".`;
-  }
-  return `Removed saved bookmark **${removed.title}** (\`${removed.id}\`).`;
-}
-
-export function formatSyncBookmarksOutput(result: SyncBookmarksResult): string {
-  const lines: string[] = [];
-  lines.push(`# Bookmark Sync (${result.syncedAt.slice(0, 10)})`);
-  lines.push(
-    `Added **${result.totalAdded}** · Updated **${result.totalUpdated}** · Total stored: **${result.totalStored}**`,
-  );
-
-  for (const s of result.sources) {
-    lines.push(
-      `- **${s.source}**: fetched ${s.fetched} (added ${s.added}, updated ${s.updated})${s.warning ? ` — _${s.warning}_` : ""}`,
-    );
   }
   return lines.join("\n");
 }
