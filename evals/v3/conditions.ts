@@ -1,4 +1,9 @@
-import type { EvalV3Condition, EvalV3Task, EvalV3Branch } from "./types.js";
+import type {
+  EvalV3Branch,
+  EvalV3CandidateModelSpec,
+  EvalV3Condition,
+  EvalV3Task,
+} from "./types.js";
 
 export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
   "no_tools",
@@ -10,6 +15,36 @@ export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
 
 export const RESERVED_BLIND_JUDGE_MODELS: readonly string[] = [
   "gpt-6.3-astra",
+] as const;
+
+/**
+ * Default candidate roster covering open/weaker + multi-lab frontier models
+ * (Claude, Gemini, Codex), keeping `gpt-6.3-astra` strictly reserved for blind judging.
+ */
+export const DEFAULT_V3_CANDIDATE_MODELS: readonly EvalV3CandidateModelSpec[] = [
+  {
+    model: "deepseek-v4.1-flash",
+    tier: "open_weaker",
+    provider: "opencode",
+  },
+  {
+    model: "claude-opus-5-6",
+    tier: "frontier",
+    provider: "claudeAgent",
+    options: { effort: "high" },
+  },
+  {
+    model: "gemini-4-neon",
+    tier: "frontier",
+    provider: "antigravity",
+    options: { thought_level: "high" },
+  },
+  {
+    model: "gpt-6.2-astra",
+    tier: "frontier",
+    provider: "codex",
+    options: { reasoningEffort: "high" },
+  },
 ] as const;
 
 export interface ConditionSpec {

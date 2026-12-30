@@ -27,6 +27,19 @@ Eval v3 measures whether `research` (`research-mcp`) actually makes AI agents �
 | **Two-Turn Calibration Forks** | 8 × 3 | Drawn from `AI1, AI3, SW1, SW3, SC1, SC3, MA1, MA3` (`invalid`, `valid`, `neutral`) |
 | **Smoke Tier** | 6 | `AI1, SW1, SC1, MA1, C3, C5` (4 hard with 2-turn forks + 2 controls) |
 
+## Default Candidate Roster (Open/Weaker + Multi-Lab Frontier)
+
+When `--models` is omitted from `plan`, Eval v3 uses a balanced 4-model roster across labs (including **Claude**):
+
+| Model | Tier | Provider | Options |
+| --- | --- | --- | --- |
+| `deepseek-v4.1-flash` | `open_weaker` | `opencode` | default |
+| `claude-opus-5-6` | `frontier` | `claudeAgent` | `effort: high` |
+| `gemini-4-neon` | `frontier` | `antigravity` | `thought_level: high` |
+| `gpt-6.2-astra` | `frontier` | `codex` | `reasoningEffort: high` |
+
+*(You can also pass any custom roster via `--models`, e.g. adding `claude-sonnet-5-6:frontier:claudeAgent` or `claude-haiku-5-5:open_weaker:claudeAgent`. **`gpt-6.3-astra` is strictly reserved for blind judging** and rejected as a candidate.)*
+
 ## Five Conditions
 
 1. `no_tools` — Model memory only
@@ -51,11 +64,16 @@ npx tsx evals/v3/run-eval.ts validate
 # 2. Revalidate live evidence anchors before starting a wave
 npx tsx evals/v3/run-eval.ts revalidate
 
-# 3. Generate an interleaved smoke or full run plan
+# 3. Generate an interleaved smoke or full run plan (defaults to DeepSeek + Claude Opus 5.6 + Gemini 4 Neon + GPT 6.2 Astra)
 npx tsx evals/v3/run-eval.ts plan \
-  --models deepseek-v4.1-flash:open_weaker,gpt-6.2-sol-high:frontier \
   --tier smoke \
   --out evals/v3/out/plan-smoke.json
+
+# Or specify a custom subset (e.g., 1 open model + Claude):
+npx tsx evals/v3/run-eval.ts plan \
+  --models deepseek-v4.1-flash:open_weaker:opencode,claude-opus-5-6:frontier:claudeAgent \
+  --tier smoke \
+  --out evals/v3/out/plan-claude-smoke.json
 
 # 4. Verify candidate runs and generate leak-free Stage A & Stage B blind judge packets
 npx tsx evals/v3/run-eval.ts verify evals/v3/out/runs.json --out-dir evals/v3/out/
