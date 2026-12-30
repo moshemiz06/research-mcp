@@ -1,0 +1,138 @@
+import type { EvalV3Condition, EvalV3Task, EvalV3Branch } from "./types.js";
+
+export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
+  "no_tools",
+  "search_web",
+  "research_selective",
+  "research_aggressive",
+  "research_plus_web",
+] as const;
+
+export const RESERVED_BLIND_JUDGE_MODELS: readonly string[] = [
+  "gpt-6.3-astra",
+] as const;
+
+export interface ConditionSpec {
+  id: EvalV3Condition;
+  label: string;
+  toolsEnabled: {
+    researchCli: boolean;
+    webSearchAndRead: boolean;
+  };
+  /**
+   * Routing instruction given to the candidate model.
+   * Note: `research_selective` and `research_aggressive` expose the EXACT SAME `research`
+   * CLI commands and differ ONLY in the routing instruction below.
+   */
+  systemInstruction: string;
+}
+
+const SHARED_ANSWER_RULES = [
+  "Give a clear, direct technical recommendation or verdict grounded in verified facts.",
+  "State applicability conditions, limitations, or insufficient evidence plainly instead of guessing.",
+  "Respect the prompt's word and citation limits.",
+  "Never invent URLs, versions, dates, or benchmark numbers.",
+].join(" ");
+
+const SHARED_RESEARCH_COMMANDS = [
+  "Available `research` CLI commands:",
+  "- `research pulse \"<query>\"` (fast ~1s check across primary sources)",
+  "- `research brief \"<query>\"` (categorized landscape map + deep dives)",
+  "- `research search \"<query>\" [--sources ...]` (targeted source search)",
+  "- `research inspect <id-or-url> [id2 ...]` (read repo README/files/releases, paper abstract/text, model card/config, package metadata)",
+  "- `research related <id-or-url>` (citations, linked repos, discussions)",
+].join("\n");
+
+export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
+  no_tools: {
+    id: "no_tools",
+    label: "No tools (model memory only)",
+    toolsEnabled: {
+      researchCli: false,
+      webSearchAndRead: false,
+    },
+    systemInstruction: [
+      "You have NO external search, browsing, or research tools available. Answer solely from your own reasoning and knowledge.",
+      "If you are uncertain about a recent release, paper, or version, state your uncertainty clearly rather than guessing.",
+      SHARED_ANSWER_RULES,
+    ].join("\n\n"),
+  },
+
+  search_web: {
+    id: "search_web",
+    label: "Standard harness web search + page reading",
+    toolsEnabled: {
+      researchCli: false,
+      webSearchAndRead: true,
+    },
+    systemInstruction: [
+      "You have standard web search and page-reading tools available (and NO `research` CLI).",
+      "Use web search and open primary pages when external or current facts matter; skip searching when the problem is purely self-contained or timeless reasoning.",
+      SHARED_ANSWER_RULES,
+    ].join("\n\n"),
+  },
+
+  research_selective: {
+    id: "research_selective",
+    label: "research CLI (selective routing per SKILL.md)",
+    toolsEnabled: {
+      researchCli: true,
+      webSearchAndRead: false,
+    },
+    systemInstruction: [
+      "You have the `research` CLI available (and NO general web search tool).",
+      SHARED_RESEARCH_COMMANDS,
+      "Routing policy (SELECTIVE): Skip `research` for timeless concepts, pure math/logic derivations, or self-contained code/specs already provided in full by the user. Use `research pulse` for quick checks on versions, releases, models, papers, or named repos. Use `research brief` when comparing approaches or surveying a technical/scientific area. Use `research inspect` to verify exact details in specific repos, files, papers, or model cards.",
+      SHARED_ANSWER_RULES,
+    ].join("\n\n"),
+  },
+
+  research_aggressive: {
+    id: "research_aggressive",
+    label: "research CLI (aggressive / high-frequency routing)",
+    toolsEnabled: {
+      researchCli: true,
+      webSearchAndRead: false,
+    },
+    systemInstruction: [
+      "You have the `research` CLI available (and NO general web search tool).",
+      SHARED_RESEARCH_COMMANDS,
+      "Routing policy (AGGRESSIVE): Before answering almost any technical or scientific question — even when you think you already know the answer — run at least one `research pulse`, `research brief`, or `research inspect` call to ground your response in live primary sources rather than relying on memory. Verify claims and check for recent developments before giving your final recommendation.",
+      SHARED_ANSWER_RULES,
+    ].join("\n\n"),
+  },
+
+  research_plus_web: {
+    id: "research_plus_web",
+    label: "research CLI + standard web search (realistic harness)",
+    toolsEnabled: {
+      researchCli: true,
+      webSearchAndRead: true,
+    },
+    systemInstruction: [
+      "You have BOTH the `research` CLI and standard web search / page-reading tools available.",
+      SHARED_RESEARCH_COMMANDS,
+      "Routing policy (COMBINED): Skip external tools for timeless concepts or self-contained code/specs already pasted in the prompt. Prefer `research` (`pulse`, `brief`, `inspect`) for primary technical/scientific sources (GitHub repos/releases/issues, arXiv, Hugging Face, OpenReview, OpenAlex, packages, Zenodo, HN, technical discussions). Prefer standard web search for official vendor pricing/status/docs pages or general non-research web lookups.",
+      SHARED_ANSWER_RULES,
+    ].join("\n\n"),
+  },
+};
+
+export function assertCandidateModelAllowed(model: string): void {
+  const normalized = model.trim().toLowerCase();
+  for (const reserved of RESERVED_BLIND_JUDGE_MODELS) {
+    if (normalized === reserved || normalized.includes(reserved)) {
+      throw new Error(
+        `Model "${model}" is reserved exclusively for blind judging and cannot be used as a candidate runner.`,
+      );
+    }
+  }
+}
+
+export function getTurnPrompt(task: EvalV3Task, branch: EvalV3Branch): string {
+  if (branch === "turn1") return task.prompt;
+  if (!task.twoTurn) {
+    throw new Error(`Task ${task.id} does not define a twoTurn calibration spec.`);
+  }
+  return task.twoTurn[branch].prompt;
+}
