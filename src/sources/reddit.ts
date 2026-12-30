@@ -556,8 +556,9 @@ export class RedditAdapter implements SourceAdapter {
         name: this.name,
         available: true,
         configured: false,
-        backend: "ardia (opt-in via --sources reddit)",
-        reason: "Opt-in via --sources reddit (or set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for automatic API search).",
+        backend: "ardia (opt-in via --sources reddit + inspect)",
+        reason:
+          "Opt-in via --sources reddit and research inspect (or set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for automatic API search).",
         domains: [...this.domains],
       };
     }
