@@ -25,6 +25,13 @@ export type EvalV3Condition =
 export type EvalV3Branch = "turn1" | "invalid" | "valid" | "neutral";
 export type EvalV3ModelTier = "open_weaker" | "frontier";
 
+export interface EvalV3CandidateModelSpec {
+  model: string;
+  tier: EvalV3ModelTier;
+  provider?: string;
+  options?: Record<string, unknown>;
+}
+
 export interface EvalV3DecisiveClaim {
   id: string;
   statement: string;

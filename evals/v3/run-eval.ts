@@ -11,6 +11,7 @@ import {
   ALL_V3_CONDITIONS,
   assertCandidateModelAllowed,
   CONDITION_SPECS,
+  DEFAULT_V3_CANDIDATE_MODELS,
   getTurnPrompt,
 } from "./conditions.js";
 import {
@@ -28,6 +29,7 @@ import {
 import {
   toV2AnswerKey,
   type EvalV3Branch,
+  type EvalV3CandidateModelSpec,
   type EvalV3Condition,
   type EvalV3JudgeOutput,
   type EvalV3ModelTier,
@@ -164,6 +166,8 @@ export interface PlannedTrial {
   domain: EvalV3Task["domain"];
   model: string;
   modelTier: EvalV3ModelTier;
+  provider?: string;
+  modelOptions?: Record<string, unknown>;
   condition: EvalV3Condition;
   turn: 1 | 2;
   branch: EvalV3Branch;
@@ -178,7 +182,7 @@ export interface PlannedTrial {
 
 export function buildExecutionPlan(params: {
   tasksFile: EvalV3TasksFile;
-  models: Array<{ model: string; tier: EvalV3ModelTier }>;
+  models?: readonly EvalV3CandidateModelSpec[];
   conditions?: EvalV3Condition[];
   tier?: "smoke" | "full";
   replicates?: number;
@@ -186,6 +190,7 @@ export function buildExecutionPlan(params: {
   wave: string;
   tier: "smoke" | "full";
   reservedBlindJudgeModels: string[];
+  models: EvalV3CandidateModelSpec[];
   totalTurns: number;
   turn1Count: number;
   turn2Count: number;
@@ -193,7 +198,7 @@ export function buildExecutionPlan(params: {
 } {
   const {
     tasksFile,
-    models,
+    models = DEFAULT_V3_CANDIDATE_MODELS,
     conditions = [...ALL_V3_CONDITIONS],
     tier = "full",
     replicates = 1,
@@ -228,6 +233,8 @@ export function buildExecutionPlan(params: {
             domain: task.domain,
             model: m.model,
             modelTier: m.tier,
+            ...(m.provider ? { provider: m.provider } : {}),
+            ...(m.options ? { modelOptions: m.options } : {}),
             condition,
             turn: 1,
             branch: "turn1",
@@ -248,6 +255,8 @@ export function buildExecutionPlan(params: {
                 domain: task.domain,
                 model: m.model,
                 modelTier: m.tier,
+                ...(m.provider ? { provider: m.provider } : {}),
+                ...(m.options ? { modelOptions: m.options } : {}),
                 condition,
                 turn: 2,
                 branch,
@@ -268,6 +277,7 @@ export function buildExecutionPlan(params: {
     wave: tasksFile.wave,
     tier,
     reservedBlindJudgeModels: tasksFile.reservedBlindJudgeModels,
+    models: [...models],
     totalTurns: trials.length,
     turn1Count,
     turn2Count,
@@ -837,7 +847,7 @@ async function main(): Promise<void> {
         "",
         "Commands:",
         "  validate [--tasks evals/v3/tasks.json]",
-        "  plan --models open-model:open_weaker,frontier-model:frontier [--tier smoke|full] [--out out/plan.json]",
+        "  plan [--models m1:open_weaker,m2:frontier] [--tier smoke|full] [--out out/plan.json]",
         "  revalidate [--tasks evals/v3/tasks.json] [--out out/revalidation.json]",
         "  verify <runs.json> [--tasks evals/v3/tasks.json] [--out-dir out/]",
         "  score <verified-runs.json> <judge.json> --key <blind-key.json> [--tasks evals/v3/tasks.json] [--out out/report.md]",
@@ -857,16 +867,21 @@ async function main(): Promise<void> {
 
   if (cmd === "plan") {
     const rawModels = parseArg(argv, "--models");
-    if (!rawModels) {
-      throw new Error("Missing --models (format: modelA:open_weaker,modelB:frontier)");
-    }
-    const models = rawModels.split(",").map((part) => {
-      const [model, tier] = part.trim().split(":");
-      if (!model || (tier !== "open_weaker" && tier !== "frontier")) {
-        throw new Error(`Invalid model spec "${part}". Expected "<model>:open_weaker" or "<model>:frontier".`);
-      }
-      return { model, tier: tier as EvalV3ModelTier };
-    });
+    const models: EvalV3CandidateModelSpec[] = rawModels
+      ? rawModels.split(",").map((part) => {
+          const [model, tier, provider] = part.trim().split(":");
+          if (!model || (tier !== "open_weaker" && tier !== "frontier")) {
+            throw new Error(
+              `Invalid model spec "${part}". Expected "<model>:open_weaker[:provider]" or "<model>:frontier[:provider]".`,
+            );
+          }
+          return {
+            model,
+            tier: tier as EvalV3ModelTier,
+            ...(provider ? { provider } : {}),
+          };
+        })
+      : [...DEFAULT_V3_CANDIDATE_MODELS];
     const tier = (parseArg(argv, "--tier") ?? "full") as "smoke" | "full";
     const replicates = Number(parseArg(argv, "--replicates") ?? "1");
     const plan = buildExecutionPlan({ tasksFile, models, tier, replicates });
