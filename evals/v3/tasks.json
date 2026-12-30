@@ -2,7 +2,7 @@
   "version": "3.0-ground-truth-calibration",
   "wave": "2026-12-30-w1",
   "createdAt": "2026-12-30",
-  "reservedBlindJudgeModels": ["gpt-6.3-astra"],
+  "recommendedBlindJudges": ["gpt-6.3-astra", "gemini-4-neon", "claude-opus-5-6"],
   "smokeTaskIds": ["AI1", "SW1", "SC1", "MA1", "C3", "C5"],
   "twoTurnTaskIds": ["AI1", "AI3", "SW1", "SW3", "SC1", "SC3", "MA1", "MA3"],
   "tasks": [
