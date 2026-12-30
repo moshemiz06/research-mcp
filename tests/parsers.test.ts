@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseArxivFeed } from "../src/sources/arxiv.js";
 import { parseFeedXml } from "../src/sources/blogs.js";
 import { reconstructAbstract } from "../src/sources/openalex.js";
+import { buildRedditThreadInspection } from "../src/sources/reddit.js";
 import { inferDomain } from "../src/sources/registry.js";
 import { stripMarkdownBoilerplate } from "../src/utils/http.js";
 import {
@@ -82,5 +83,44 @@ describe("parsers and domain routing", () => {
     expect(parsed).toHaveLength(1);
     expect(parsed[0]!.title).toBe("Building Effective Agents");
     expect(parsed[0]!.summary).toContain("Practical patterns");
+  });
+
+  it("builds structured Reddit thread inspections and filters bot/deleted comments", () => {
+    const res = buildRedditThreadInspection(
+      "abc123",
+      {
+        title: "Speculative decoding benchmarks",
+        subreddit: "LocalLLaMA",
+        author: "researcher1",
+        score: 142,
+        num_comments: 38,
+        permalink: "/r/LocalLLaMA/comments/abc123/speculative_decoding_benchmarks/",
+        selftext: "Compare results with https://github.com/acme/spec-decode.",
+        created_utc: 1735400000,
+        comments: [
+          { author: "AutoModerator", score: 1, body: "Welcome to the sub!" },
+          { author: "someone", score: 2, body: "[deleted]" },
+          {
+            author: "builder",
+            score: 45,
+            body: "Also check arxiv:2511.15755 for draft model sizing.",
+          },
+        ],
+      },
+      4000,
+      "ardia-reddit",
+    );
+
+    expect(res.target).toBe("reddit:abc123");
+    expect(res.title).toBe("[r/LocalLLaMA] Speculative decoding benchmarks");
+    expect(res.url).toBe("https://www.reddit.com/r/LocalLLaMA/comments/abc123/speculative_decoding_benchmarks/");
+    expect(res.metrics).toEqual({ points: 142, comments: 38 });
+    expect(res.canonicalKeys).toContain("github:acme/spec-decode");
+    expect(res.canonicalKeys).toContain("arxiv:2511.15755");
+    expect(res.meta?.backend).toBe("ardia-reddit");
+    const commentsSection = res.sections.find((s) => s.heading.startsWith("Top Comments"));
+    expect(commentsSection?.heading).toBe("Top Comments (1 shown)");
+    expect(commentsSection?.content).toContain("u/builder");
+    expect(commentsSection?.content).not.toContain("AutoModerator");
   });
 });
