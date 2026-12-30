@@ -228,17 +228,21 @@ async function loadAllFeeds(): Promise<BlogFeedConfig[]> {
 const RETRY_TTL_MS = 5 * 60 * 1000; // 5 minutes when refresh had failures
 let inMemoryEntries: { updatedAt: number; ttlMs: number; entries: CachedBlogEntry[] } | undefined;
 
-async function getBlogIndex(): Promise<{
+export function resetBlogMemoryCache(): void {
+  inMemoryEntries = undefined;
+}
+
+async function getBlogIndex(deadlineMs?: number): Promise<{
   entries: CachedBlogEntry[];
-  fromCache: boolean;
+  backend: "disk cache" | "stale disk cache" | "fresh fetch";
   warning?: string;
 }> {
   const now = Date.now();
   if (inMemoryEntries && now - inMemoryEntries.updatedAt < inMemoryEntries.ttlMs) {
-    return { entries: inMemoryEntries.entries, fromCache: true };
+    return { entries: inMemoryEntries.entries, backend: "disk cache" };
   }
 
-  // Load prior disk cache (even if expired, so failed feeds can fall back to their last good entries)
+  // Load prior disk cache (even if expired, so failed feeds or tight deadlines can use last good entries)
   const cachePath = cacheFilePath();
   let priorCache: DiskBlogCache | undefined;
   try {
@@ -248,7 +252,12 @@ async function getBlogIndex(): Promise<{
       priorCache = parsed;
       if (parsed.entries.length > 0 && now - parsed.updatedAt < CACHE_TTL_MS) {
         inMemoryEntries = { updatedAt: parsed.updatedAt, ttlMs: CACHE_TTL_MS, entries: parsed.entries };
-        return { entries: parsed.entries, fromCache: true };
+        return { entries: parsed.entries, backend: "disk cache" };
+      }
+      if (parsed.entries.length > 0 && deadlineMs !== undefined && deadlineMs <= 2_500) {
+        // Under tight deadlines (e.g. pulse), serve stale disk cache immediately without
+        // setting a 6h in-memory TTL so regular search/brief still refreshes feeds.
+        return { entries: parsed.entries, backend: "stale disk cache" };
       }
     }
   } catch {
@@ -257,11 +266,15 @@ async function getBlogIndex(): Promise<{
 
   // Refresh feeds in parallel, preserving prior entries per feed on failure
   const feeds = await loadAllFeeds();
+  const feedTimeoutMs =
+    deadlineMs !== undefined
+      ? Math.max(400, Math.min(8_000, deadlineMs - 150))
+      : 8_000;
   const settled = await Promise.allSettled(
     feeds.map(async (feed) => {
       const xml = await fetchText(feed.url, {
         headers: { accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" },
-        timeoutMs: 8_000,
+        timeoutMs: feedTimeoutMs,
       });
       return { feed, entries: parseFeedXml(xml, feed) };
     }),
@@ -288,10 +301,12 @@ async function getBlogIndex(): Promise<{
   // Never poison disk cache with an empty snapshot during a total outage
   if (succeededCount === 0) {
     const fallbackEntries = priorCache?.entries ?? [];
-    inMemoryEntries = { updatedAt: now, ttlMs: RETRY_TTL_MS, entries: fallbackEntries };
+    if (deadlineMs === undefined || deadlineMs > 2_500) {
+      inMemoryEntries = { updatedAt: now, ttlMs: RETRY_TTL_MS, entries: fallbackEntries };
+    }
     return {
       entries: fallbackEntries,
-      fromCache: fallbackEntries.length > 0,
+      backend: fallbackEntries.length > 0 ? "stale disk cache" : "fresh fetch",
       warning: `All ${feeds.length} blog feeds failed to refresh${fallbackEntries.length > 0 ? " (serving stale cache)" : ""}`,
     };
   }
@@ -304,7 +319,7 @@ async function getBlogIndex(): Promise<{
 
   return {
     entries,
-    fromCache: false,
+    backend: "fresh fetch",
     warning: failedCount > 0 ? `${failedCount}/${feeds.length} blog feeds failed to refresh` : undefined,
   };
 }
@@ -334,7 +349,7 @@ export class BlogsAdapter implements SourceAdapter {
   async search(query: SearchQuery): Promise<SourceSearchResult> {
     const started = Date.now();
     try {
-      const { entries, fromCache, warning } = await getBlogIndex();
+      const { entries, backend, warning } = await getBlogIndex(query.deadlineMs);
       const concepts = expandQueryConcepts(query.query);
       const cutoff = recencyToCutoffDate(query.recency);
 
@@ -414,7 +429,7 @@ export class BlogsAdapter implements SourceAdapter {
         source: this.id,
         artifacts,
         durationMs: Date.now() - started,
-        backend: fromCache ? "disk cache" : "fresh fetch",
+        backend,
         warning,
       };
     } catch (err) {

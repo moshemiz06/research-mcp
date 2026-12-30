@@ -101,6 +101,8 @@ export interface SearchQuery {
   limit: number;
   /** Hint from Fast Mode (`pulse`) to prefer recent papers/studies without extra API bursts. */
   preferFresh?: boolean;
+  /** Optional per-adapter deadline in ms so adapters can cap HTTP timeouts and avoid multi-round-trip stalls. */
+  deadlineMs?: number;
   /** Optional provider-specific extras (e.g., github language, arxiv category, x handles). */
   filters?: {
     language?: string;

@@ -86,7 +86,16 @@ export class BlueskyAdapter implements SourceAdapter {
   async search(query: SearchQuery): Promise<SourceSearchResult> {
     const started = Date.now();
     try {
-      const runBsky = async (qText: string): Promise<BskyPost[]> => {
+      const deadlineMs = query.deadlineMs;
+      const defaultTimeoutMs = 4_500;
+      const remainingMs = () =>
+        deadlineMs !== undefined ? Math.max(0, deadlineMs - (Date.now() - started)) : defaultTimeoutMs;
+      const reqTimeout =
+        deadlineMs !== undefined
+          ? Math.max(400, Math.min(defaultTimeoutMs, deadlineMs - 100))
+          : defaultTimeoutMs;
+
+      const runBsky = async (qText: string, timeoutMs: number): Promise<BskyPost[]> => {
         const params = new URLSearchParams({
           q: qText,
           limit: String(Math.min(Math.max(query.limit, 1), 25)),
@@ -99,21 +108,56 @@ export class BlueskyAdapter implements SourceAdapter {
         }
 
         const url = `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?${params.toString()}`;
-        const data = await fetchJson<BskySearchResponse>(url, { timeoutMs: 10_000 });
+        const data = await fetchJson<BskySearchResponse>(url, { timeoutMs });
         return data.posts ?? [];
       };
 
       const lexical = toLexicalQuery(query.query, 4) || query.query.trim();
-      let posts = await runBsky(lexical);
-      if (posts.length < 2) {
-        const relaxed = relaxLexicalQuery(query.query);
-        if (relaxed && relaxed !== lexical) {
-          const extra = await runBsky(relaxed).catch(() => [] as BskyPost[]);
+      const relaxed = relaxLexicalQuery(query.query);
+      const hasDistinctRelaxed = Boolean(relaxed && relaxed !== lexical);
+      const tightDeadline = deadlineMs !== undefined && deadlineMs <= 2_500;
+
+      let posts: BskyPost[];
+      if (tightDeadline && hasDistinctRelaxed) {
+        const [lexRes, relRes] = await Promise.allSettled([
+          runBsky(lexical, reqTimeout),
+          runBsky(relaxed!, reqTimeout),
+        ]);
+        if (lexRes.status === "rejected" && relRes.status === "rejected") {
+          throw lexRes.reason;
+        }
+        const lexPosts = lexRes.status === "fulfilled" ? lexRes.value : [];
+        const relPosts = relRes.status === "fulfilled" ? relRes.value : [];
+        if (lexRes.status === "rejected") {
+          posts = [...relPosts];
+        } else if (lexPosts.length < 2) {
+          posts = [...lexPosts];
           const seen = new Set(posts.map((p) => p.cid));
-          for (const p of extra) {
+          for (const p of relPosts) {
             if (!seen.has(p.cid)) {
               seen.add(p.cid);
               posts.push(p);
+            }
+          }
+        } else {
+          posts = [...lexPosts];
+        }
+      } else {
+        posts = await runBsky(lexical, reqTimeout);
+        if (posts.length < 2 && hasDistinctRelaxed) {
+          const rem = remainingMs();
+          if (rem >= 700) {
+            const relaxedTimeout =
+              deadlineMs !== undefined
+                ? Math.max(400, Math.min(defaultTimeoutMs, rem - 100))
+                : defaultTimeoutMs;
+            const extra = await runBsky(relaxed!, relaxedTimeout).catch(() => [] as BskyPost[]);
+            const seen = new Set(posts.map((p) => p.cid));
+            for (const p of extra) {
+              if (!seen.has(p.cid)) {
+                seen.add(p.cid);
+                posts.push(p);
+              }
             }
           }
         }

@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { ResearchEngine } from "../src/core/engine.js";
 import { extractMatchingBlocks } from "../src/core/inspectors.js";
@@ -9,12 +9,14 @@ import { clusterAndRankArtifacts } from "../src/core/linker.js";
 import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
 import { formatBriefOutput, formatInspectionOutput, formatPulseOutput } from "../src/format.js";
 import { buildArxivSearchQuery } from "../src/sources/arxiv.js";
+import { BlogsAdapter, resetBlogMemoryCache } from "../src/sources/blogs.js";
 import { parseGhHostsYamlToken } from "../src/sources/github.js";
+import { HackerNewsAdapter } from "../src/sources/hackernews.js";
 import { normalizeRedditPost } from "../src/sources/reddit.js";
 import { SourceRegistry } from "../src/sources/registry.js";
 import { unwrapArdiaJson } from "../src/sources/x.js";
 import { parseVttTranscript, parseYouTubeSearchHtml } from "../src/sources/youtube.js";
-import type { ResearchArtifact, SourceAdapter } from "../src/types.js";
+import type { ResearchArtifact, SearchQuery, SourceAdapter, SourceId } from "../src/types.js";
 import { DiskTtlCache, HostBackoff } from "../src/utils/cache.js";
 import {
   classifyUrl,
@@ -941,5 +943,259 @@ describe("regression suite from code review", () => {
     });
     expect(ranked[0]!.primary.id).toBe("arxiv:2612.43014");
     expect(ranked.map((c) => c.primary.id)).not.toContain("arxiv:2612.99999");
+  });
+
+  it("includes blogs, youtube, and bluesky in pulse and propagates deadlineMs to adapters", async () => {
+    const receivedQueries = new Map<SourceId, SearchQuery>();
+    const makeStub = (id: SourceId): SourceAdapter => ({
+      id,
+      name: `Stub ${id}`,
+      description: "stub",
+      domains: ["ai", "software", "science", "math", "general"],
+      async getStatus() {
+        return {
+          id,
+          name: `Stub ${id}`,
+          available: true,
+          configured: true,
+          domains: ["ai", "software", "science", "math", "general"],
+        };
+      },
+      async search(q) {
+        receivedQueries.set(id, q);
+        return {
+          source: id,
+          durationMs: 2,
+          artifacts: [
+            {
+              id: `${id}:codex-cache`,
+              kind: id === "youtube" ? "video" : id === "bluesky" ? "post" : "webpage",
+              source: id,
+              title: `Codex Prompt Cache Update (${id})`,
+              url: `https://example.com/${id}/codex-cache`,
+              summary: "Codex keeps prompt cache warm for active sessions.",
+              authors: [],
+              metrics: id === "bluesky" ? { likes: 25 } : {},
+              tags: [],
+              links: [],
+              canonicalKeys: [`${id}:codex-cache`],
+              sourceRank: 0,
+            },
+          ],
+        };
+      },
+    });
+
+    const ids: SourceId[] = [
+      "github",
+      "huggingface",
+      "arxiv",
+      "packages",
+      "blogs",
+      "youtube",
+      "hackernews",
+      "bluesky",
+    ];
+    const engine = new ResearchEngine(new SourceRegistry(ids.map(makeStub)));
+    const out = await engine.pulse({
+      query: "codex prompt cache",
+      domain: "ai",
+      noCache: true,
+    });
+
+    expect(out.sourcesQueried).toEqual(
+      expect.arrayContaining(["blogs", "youtube", "bluesky", "hackernews", "github"]),
+    );
+    for (const id of ids) {
+      expect(receivedQueries.get(id)?.deadlineMs).toBe(1_550);
+    }
+  });
+
+  it("parallelizes HackerNews lexical + relaxed queries under tight deadlineMs and respects remaining budget", async () => {
+    const adapter = new HackerNewsAdapter();
+
+    // 1. Tight deadline: both lexical & relaxed fire concurrently; lexical hits come first, unseen relaxed merged
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const requestedQueries: string[] = [];
+    const resolvers: Array<() => void> = [];
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const q = url.searchParams.get("query") ?? "";
+      requestedQueries.push(q);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+
+      // Hold until both concurrent requests are in flight
+      if (resolvers.length === 0) {
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
+      } else {
+        resolvers.splice(0).forEach((r) => r());
+      }
+      inFlight -= 1;
+
+      const isLexical = q === "codex prompt cache forever";
+      const hits = isLexical
+        ? [{ objectID: "101", title: "Codex Prompt Cache Forever", points: 120, num_comments: 30 }]
+        : [
+            { objectID: "101", title: "Codex Prompt Cache Forever", points: 120, num_comments: 30 },
+            { objectID: "202", title: "Codex Prompt Caching Architecture", points: 80, num_comments: 15 },
+          ];
+      return new Response(JSON.stringify({ hits }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    try {
+      const res = await adapter.search({
+        query: "codex prompt cache forever",
+        domain: "ai",
+        recency: "any",
+        sort: "relevance",
+        limit: 8,
+        deadlineMs: 1_550,
+      });
+      expect(maxInFlight).toBe(2);
+      expect(requestedQueries.sort()).toEqual(["codex prompt", "codex prompt cache forever"]);
+      expect(res.artifacts.map((a) => a.id)).toEqual(["hn:101", "hn:202"]);
+      expect(res.warning).toBeUndefined();
+
+      // 2. Tight deadline fallback when lexical request fails but relaxed succeeds
+      fetchSpy.mockImplementation(async (input) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        const q = url.searchParams.get("query") ?? "";
+        if (q === "codex prompt cache forever") {
+          throw new Error("simulated lexical timeout");
+        }
+        return new Response(
+          JSON.stringify({
+            hits: [{ objectID: "303", title: "Codex Prompt Notes", points: 55, num_comments: 10 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      });
+
+      const fallbackRes = await adapter.search({
+        query: "codex prompt cache forever",
+        domain: "ai",
+        recency: "any",
+        sort: "relevance",
+        limit: 8,
+        deadlineMs: 1_550,
+      });
+      expect(fallbackRes.artifacts.map((a) => a.id)).toEqual(["hn:303"]);
+      expect(fallbackRes.warning).toBeUndefined();
+
+      // 3. Normal deadline (> 2500ms): skips relaxed query if remaining budget < 700ms
+      let fakeNow = 100_000;
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+      let normalCalls = 0;
+      fetchSpy.mockImplementation(async () => {
+        normalCalls += 1;
+        // Simulate lexical request consuming 2,600ms out of a 3,000ms budget (400ms remaining < 700ms)
+        fakeNow += 2_600;
+        return new Response(
+          JSON.stringify({
+            hits: [{ objectID: "404", title: "Only One Hit", points: 10, num_comments: 2 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      });
+      try {
+        const budgetRes = await adapter.search({
+          query: "codex prompt cache forever",
+          domain: "ai",
+          recency: "any",
+          sort: "relevance",
+          limit: 8,
+          deadlineMs: 3_000,
+        });
+        expect(normalCalls).toBe(1);
+        expect(budgetRes.artifacts.map((a) => a.id)).toEqual(["hn:404"]);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("serves stale BlogsAdapter disk cache immediately under tight deadlineMs without blocking normal refresh", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "research-mcp-blogs-stale-"));
+    const prevCacheHome = process.env.XDG_CACHE_HOME;
+    const prevConfigHome = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CACHE_HOME = join(dir, "cache");
+    process.env.XDG_CONFIG_HOME = join(dir, "config");
+    resetBlogMemoryCache();
+
+    const cacheDir = join(process.env.XDG_CACHE_HOME, "research-mcp");
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(
+      join(cacheDir, "blogs-cache.json"),
+      JSON.stringify({
+        updatedAt: Date.now() - 24 * 60 * 60 * 1000, // 24h old (past 6h TTL)
+        entries: [
+          {
+            feedName: "Simon Willison",
+            title: "Codex Prompt Cache Notes",
+            url: "https://simonwillison.net/2026/Oct/codex-cache/",
+            summary: "Notes on Codex prompt cache warming behavior.",
+            publishedAt: "2026-10-25T12:00:00.000Z",
+            tags: ["ai", "software"],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(
+        `<?xml version="1.0"?><rss><channel><item><title>Fresh Codex Prompt Cache Post</title><link>https://example.com/fresh-codex</link><description>Updated Codex prompt cache details.</description><pubDate>Tue, 29 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>`,
+        { status: 200, headers: { "content-type": "application/xml" } },
+      );
+    });
+
+    try {
+      const adapter = new BlogsAdapter();
+
+      // 1. Tight deadline (pulse): serves stale disk cache immediately without fetching feeds
+      const pulseRes = await adapter.search({
+        query: "codex prompt cache",
+        domain: "ai",
+        recency: "any",
+        sort: "relevance",
+        limit: 5,
+        deadlineMs: 1_550,
+      });
+      expect(pulseRes.backend).toBe("stale disk cache");
+      expect(pulseRes.artifacts).toHaveLength(1);
+      expect(pulseRes.artifacts[0]!.title).toContain("Codex Prompt Cache Notes");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 2. Subsequent normal search (no tight deadline) still refreshes feeds because stale entries didn't set in-memory TTL
+      const searchRes = await adapter.search({
+        query: "codex prompt cache",
+        domain: "ai",
+        recency: "any",
+        sort: "relevance",
+        limit: 5,
+        deadlineMs: 5_500,
+      });
+      expect(fetchSpy).toHaveBeenCalled();
+      expect(searchRes.backend).toBe("fresh fetch");
+      expect(searchRes.artifacts.some((a) => a.title.includes("Fresh Codex Prompt Cache Post"))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      resetBlogMemoryCache();
+      if (prevCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = prevCacheHome;
+      if (prevConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevConfigHome;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
