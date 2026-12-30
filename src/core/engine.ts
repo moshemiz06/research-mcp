@@ -235,6 +235,12 @@ export class ResearchEngine {
           includeX: params.includeX,
         });
 
+      const adapterDeadlineMs =
+        params.adapterDeadlineMs ??
+        (params.sources && params.sources.length > 0
+          ? EXPLICIT_SOURCE_ADAPTER_TIMEOUT_MS
+          : MULTI_SOURCE_ADAPTER_TIMEOUT_MS);
+
       const perSourceLimit = Math.min(Math.max(Math.ceil(limit * 0.7), 6), 15);
       const searchQuery: SearchQuery = {
         query: params.query.trim(),
@@ -243,14 +249,9 @@ export class ResearchEngine {
         sort,
         limit: perSourceLimit,
         preferFresh: params.preferFresh,
+        deadlineMs: adapterDeadlineMs,
         filters: params.filters,
       };
-
-      const adapterDeadlineMs =
-        params.adapterDeadlineMs ??
-        (params.sources && params.sources.length > 0
-          ? EXPLICIT_SOURCE_ADAPTER_TIMEOUT_MS
-          : MULTI_SOURCE_ADAPTER_TIMEOUT_MS);
       const settled = await Promise.allSettled(
         selected.map((adapter) => runAdapterWithDeadline(adapter, searchQuery, adapterDeadlineMs)),
       );
@@ -523,11 +524,11 @@ export class ResearchEngine {
     const limit = Math.min(Math.max(params.limit ?? 8, 3), 12);
 
     const fastSourcesByDomain: Record<Exclude<DomainCategory, "auto">, SourceId[]> = {
-      ai: ["github", "huggingface", "arxiv", "packages", "hackernews"],
-      software: ["github", "packages", "hackernews", "arxiv"],
-      science: ["arxiv", "europepmc", "github", "huggingface"],
+      ai: ["github", "huggingface", "arxiv", "packages", "blogs", "youtube", "hackernews", "bluesky"],
+      software: ["github", "packages", "blogs", "youtube", "hackernews", "bluesky", "arxiv"],
+      science: ["arxiv", "europepmc", "github", "huggingface", "blogs"],
       math: ["arxiv", "stackexchange", "github"],
-      general: ["github", "huggingface", "arxiv", "packages", "hackernews"],
+      general: ["github", "huggingface", "arxiv", "packages", "blogs", "youtube", "hackernews", "bluesky"],
     };
 
     const resolvedDomain = domain === "auto" ? inferDomain(params.query) : domain;

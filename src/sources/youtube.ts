@@ -384,9 +384,13 @@ export class YouTubeAdapter implements SourceAdapter {
       else if (query.recency === "month") params.set("sp", "EgIIBA==");
       else if (query.recency === "year") params.set("sp", "EgIIBQ==");
 
+      const timeoutMs =
+        query.deadlineMs !== undefined
+          ? Math.max(400, Math.min(5_000, query.deadlineMs - 100))
+          : 5_000;
       const res = await fetch(`https://www.youtube.com/results?${params.toString()}`, {
         headers: { "user-agent": BROWSER_UA, "accept-language": "en-US,en;q=0.9" },
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);

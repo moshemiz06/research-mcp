@@ -1,6 +1,6 @@
 ---
 name: research
-description: Search live primary sources (GitHub, arXiv, Hugging Face, packages, engineering blogs, talks, and technical discussions) via the `research` CLI so you stay up to date and deeply informed instead of guessing from stale training data. Use `research pulse` (~1s) for quick checks on current versions, releases, models, papers, benchmarks, or fast-moving claims. Use `research brief` when exploring a technical or scientific area, comparing competing approaches and trade-offs, or brainstorming a project to see what already exists and what gaps remain. Skip it for timeless fundamentals you already know or everyday general-web lookups (news, shopping, sports, weather).
+description: Search live primary sources (GitHub, arXiv, Hugging Face, packages, engineering blogs, talks, and technical discussions) via the `research` CLI so you stay up to date and deeply informed instead of guessing from stale training data. Use `research pulse` (~1s) for quick checks on current versions, releases, named open-source tools/repos, models, papers, benchmarks, or fast-moving claims. Use `research brief` when exploring a technical or scientific area, evaluating external GitHub repos/tools, comparing competing approaches and trade-offs, or brainstorming a project to see what already exists and what gaps remain. Skip it for timeless fundamentals you already know or everyday general-web lookups (news, shopping, sports, weather).
 ---
 
 # Live Technical & Scientific Research (`research` CLI)
@@ -10,7 +10,7 @@ Choose the right gear for the question before calling any tool:
 | Situation | What to do |
 | --- | --- |
 | Timeless concepts, basic algorithms, or local code you already have | **No tool** — answer directly |
-| Current version, release, model availability, paper claim, or fast-moving tech/science fact | **`research pulse "<query>"`** (~1s, 1 call) |
+| Current version, release, model availability, paper claim, evaluating a named open-source tool/repo, or fast-moving tech/science fact | **`research pulse "<query>"`** (~1s, 1 call) |
 | Exploring a space, comparing approaches, weighing trade-offs, or brainstorming a project | **`research brief "<query>"`** (full landscape map + deep dives) |
 | Verifying specific repos, papers, packages, videos, or models you already have IDs/URLs for | **`research inspect <id1> [id2 ...]`** (batch up to 5 in 1 call) |
 | General non-technical web lookups (everyday news, sports, shopping, weather, local info) | **Normal web search / browser** — don't use `research` |
@@ -19,6 +19,7 @@ Choose the right gear for the question before calling any tool:
 
 - Use whenever you're about to rely on memory for something that could have changed: latest crate/npm/PyPI versions, whether a model or repo actually exists, what a recent paper really reports, or whether an old paper is circulating as "new".
 - Usually **1 call** is enough (only follow up with `research inspect` if a key number or caveat isn't in the snapshot).
+- **Vendor product/policy announcements** (which often break on X, YouTube, Reddit, or official docs): if `pulse` looks thin, follow up with `research search "<query>" --with-x`, `--sources youtube,bluesky,reddit`, or official docs.
 
 ## 2. Slow Mode — `research brief "<query>"` (Full Landscape)
 
@@ -46,6 +47,8 @@ research sources
 
 - **Active by default (zero keys):** GitHub, Hugging Face (all-time Papers, Models + `config.json`, Datasets, Spaces, Collections), arXiv, OpenReview (with peer reviews), OpenAlex (+ Crossref fallback), Europe PMC (PubMed + bioRxiv + medRxiv), curated Engineering & AI Blogs, LessWrong / Alignment Forum, Kaggle & Zenodo datasets, StackExchange, YouTube (talks, chapters & transcripts), Hacker News, Bluesky, and npm / crates.io / PyPI.
 - **Opt-in when community debate or issues matter:** `--with-x` (X/Twitter), `--sources reddit`, `--sources github_issues`.
+- **Named open-source tools & GitHub projects:** When evaluating whether an external tool or repo can help, start with `research` (`pulse`, `brief`, or `inspect`) before falling back to web search + `gh api`.
+- **Keep lexical queries concise:** Use **2–5 high-signal terms** (not 8-word keyword soup) so lexical sources like GitHub, HN, arXiv, and Bluesky return high-recall hits.
 - **Batch inspect:** Pass up to 5 targets to `research inspect id1 id2 id3` in one call.
 - **Filter huge docs:** Use `--grep "install|benchmark|limitation"` on long READMEs, model cards, or papers to pull only matching sections and table rows.
 - **Check dates & exact claims:** Distinguish original publication dates from recent revisions, and verify exact numbers/licenses directly from primary sources.

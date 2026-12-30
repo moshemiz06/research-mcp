@@ -59,7 +59,16 @@ export class HackerNewsAdapter implements SourceAdapter {
           ? "https://hn.algolia.com/api/v1/search_by_date"
           : "https://hn.algolia.com/api/v1/search";
 
-      const runHn = async (qText: string): Promise<HnHit[]> => {
+      const deadlineMs = query.deadlineMs;
+      const defaultTimeoutMs = 4_500;
+      const remainingMs = () =>
+        deadlineMs !== undefined ? Math.max(0, deadlineMs - (Date.now() - started)) : defaultTimeoutMs;
+      const reqTimeout =
+        deadlineMs !== undefined
+          ? Math.max(400, Math.min(defaultTimeoutMs, deadlineMs - 100))
+          : defaultTimeoutMs;
+
+      const runHn = async (qText: string, timeoutMs: number): Promise<HnHit[]> => {
         const params = new URLSearchParams({
           query: qText,
           tags: "story",
@@ -72,21 +81,58 @@ export class HackerNewsAdapter implements SourceAdapter {
           params.set("numericFilters", `created_at_i>${unixSec}`);
         }
 
-        const data = await fetchJson<HnSearchResponse>(`${endpoint}?${params.toString()}`);
+        const data = await fetchJson<HnSearchResponse>(`${endpoint}?${params.toString()}`, {
+          timeoutMs,
+        });
         return data.hits ?? [];
       };
 
       const lexical = toLexicalQuery(query.query, 4) || query.query.trim();
-      let hits = await runHn(lexical);
-      if (hits.length < 2) {
-        const relaxed = relaxLexicalQuery(query.query);
-        if (relaxed && relaxed !== lexical) {
-          const extra = await runHn(relaxed).catch(() => [] as HnHit[]);
+      const relaxed = relaxLexicalQuery(query.query);
+      const hasDistinctRelaxed = Boolean(relaxed && relaxed !== lexical);
+      const tightDeadline = deadlineMs !== undefined && deadlineMs <= 2_500;
+
+      let hits: HnHit[];
+      if (tightDeadline && hasDistinctRelaxed) {
+        const [lexRes, relRes] = await Promise.allSettled([
+          runHn(lexical, reqTimeout),
+          runHn(relaxed!, reqTimeout),
+        ]);
+        if (lexRes.status === "rejected" && relRes.status === "rejected") {
+          throw lexRes.reason;
+        }
+        const lexHits = lexRes.status === "fulfilled" ? lexRes.value : [];
+        const relHits = relRes.status === "fulfilled" ? relRes.value : [];
+        if (lexRes.status === "rejected") {
+          hits = [...relHits];
+        } else if (lexHits.length < 2) {
+          hits = [...lexHits];
           const seen = new Set(hits.map((h) => h.objectID));
-          for (const h of extra) {
+          for (const h of relHits) {
             if (!seen.has(h.objectID)) {
               seen.add(h.objectID);
               hits.push(h);
+            }
+          }
+        } else {
+          hits = [...lexHits];
+        }
+      } else {
+        hits = await runHn(lexical, reqTimeout);
+        if (hits.length < 2 && hasDistinctRelaxed) {
+          const rem = remainingMs();
+          if (rem >= 700) {
+            const relaxedTimeout =
+              deadlineMs !== undefined
+                ? Math.max(400, Math.min(defaultTimeoutMs, rem - 100))
+                : defaultTimeoutMs;
+            const extra = await runHn(relaxed!, relaxedTimeout).catch(() => [] as HnHit[]);
+            const seen = new Set(hits.map((h) => h.objectID));
+            for (const h of extra) {
+              if (!seen.has(h.objectID)) {
+                seen.add(h.objectID);
+                hits.push(h);
+              }
             }
           }
         }
