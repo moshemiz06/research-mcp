@@ -13,13 +13,17 @@ export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
   "research_plus_web",
 ] as const;
 
-export const RESERVED_BLIND_JUDGE_MODELS: readonly string[] = [
+export const RECOMMENDED_BLIND_JUDGES: readonly string[] = [
   "gpt-6.3-astra",
+  "gemini-4-neon",
+  "claude-opus-5-6",
 ] as const;
 
 /**
  * Default candidate roster covering open/weaker + multi-lab frontier models
- * (Claude, Gemini, Codex), keeping `gpt-6.3-astra` strictly reserved for blind judging.
+ * (DeepSeek, Claude, Gemini, Codex). Any frontier model from a different lab
+ * can serve as the blind judge (e.g., Gemini or Claude judging Codex runs,
+ * and Codex or Gemini judging Claude runs).
  */
 export const DEFAULT_V3_CANDIDATE_MODELS: readonly EvalV3CandidateModelSpec[] = [
   {
@@ -40,7 +44,7 @@ export const DEFAULT_V3_CANDIDATE_MODELS: readonly EvalV3CandidateModelSpec[] = 
     options: { thought_level: "high" },
   },
   {
-    model: "gpt-6.2-astra",
+    model: "gpt-6.3-astra",
     tier: "frontier",
     provider: "codex",
     options: { reasoningEffort: "high" },
@@ -153,15 +157,18 @@ export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
   },
 };
 
-export function assertCandidateModelAllowed(model: string): void {
-  const normalized = model.trim().toLowerCase();
-  for (const reserved of RESERVED_BLIND_JUDGE_MODELS) {
-    if (normalized === reserved || normalized.includes(reserved)) {
-      throw new Error(
-        `Model "${model}" is reserved exclusively for blind judging and cannot be used as a candidate runner.`,
-      );
-    }
+/**
+ * Pick a default cross-lab blind judge for a candidate model so no model grades its own runs.
+ */
+export function pickCrossLabJudge(candidateModel: string): string {
+  const m = candidateModel.trim().toLowerCase();
+  if (m.includes("gpt") || m.includes("codex") || m.includes("astra") || m.includes("sol")) {
+    return "gemini-4-neon";
   }
+  if (m.includes("gemini")) {
+    return "gpt-6.3-astra";
+  }
+  return "gpt-6.3-astra";
 }
 
 export function getTurnPrompt(task: EvalV3Task, branch: EvalV3Branch): string {

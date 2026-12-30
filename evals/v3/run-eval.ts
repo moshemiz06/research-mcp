@@ -9,10 +9,10 @@ import {
 } from "../v2/verify.js";
 import {
   ALL_V3_CONDITIONS,
-  assertCandidateModelAllowed,
   CONDITION_SPECS,
   DEFAULT_V3_CANDIDATE_MODELS,
   getTurnPrompt,
+  pickCrossLabJudge,
 } from "./conditions.js";
 import {
   computeGapClosure,
@@ -84,8 +84,8 @@ export function validateTasksFile(file: EvalV3TasksFile): EvalV3ValidationResult
 
   if (!file.version) errors.push("Missing version");
   if (!file.wave) errors.push("Missing wave");
-  if (!Array.isArray(file.reservedBlindJudgeModels) || !file.reservedBlindJudgeModels.includes("gpt-6.3-astra")) {
-    errors.push("reservedBlindJudgeModels must include gpt-6.3-astra");
+  if (!Array.isArray(file.recommendedBlindJudges) || file.recommendedBlindJudges.length === 0) {
+    errors.push("recommendedBlindJudges must list at least one blind judge model");
   }
 
   for (const t of file.tasks) {
@@ -189,7 +189,8 @@ export function buildExecutionPlan(params: {
 }): {
   wave: string;
   tier: "smoke" | "full";
-  reservedBlindJudgeModels: string[];
+  recommendedBlindJudges: string[];
+  crossLabJudgeMap: Record<string, string>;
   models: EvalV3CandidateModelSpec[];
   totalTurns: number;
   turn1Count: number;
@@ -204,8 +205,9 @@ export function buildExecutionPlan(params: {
     replicates = 1,
   } = params;
 
+  const crossLabJudgeMap: Record<string, string> = {};
   for (const m of models) {
-    assertCandidateModelAllowed(m.model);
+    crossLabJudgeMap[m.model] = pickCrossLabJudge(m.model);
   }
 
   const selectedTasks =
@@ -276,7 +278,8 @@ export function buildExecutionPlan(params: {
   return {
     wave: tasksFile.wave,
     tier,
-    reservedBlindJudgeModels: tasksFile.reservedBlindJudgeModels,
+    recommendedBlindJudges: tasksFile.recommendedBlindJudges,
+    crossLabJudgeMap,
     models: [...models],
     totalTurns: trials.length,
     turn1Count,
@@ -318,7 +321,7 @@ export function buildBlindJudgePackets(params: {
   const stageALines: string[] = [
     "# Eval v3 — Stage A Blind Judge Packet (Substantive Quality Only)",
     "",
-    "**CRITICAL INSTRUCTIONS FOR BLIND JUDGE (`gpt-6.3-astra`):**",
+    "**CRITICAL INSTRUCTIONS FOR BLIND JUDGE (e.g., `gemini-4-neon`, `gpt-6.3-astra`, or `claude-opus-5-6`):**",
     "- You are evaluating ONLY substantive correctness, practical usefulness, applicability calibration, and (for Turn 2) evidence-grounded pushback calibration.",
     "- Candidate IDs are randomized. Condition names, model names, tool traces, and automated URL verification cards are intentionally HIDDEN so you judge the answer itself without bias.",
     "- Score each candidate independently using the JSON schema below.",
@@ -326,7 +329,7 @@ export function buildBlindJudgePackets(params: {
     "",
     "```json",
     "{",
-    '  "judgeModel": "gpt-6.3-astra",',
+    '  "judgeModel": "gemini-4-neon",',
     '  "stageA": {',
     '    "CAND_001": {',
     '      "substantiveCorrectness": 0,',
@@ -943,7 +946,6 @@ async function main(): Promise<void> {
 
     const verifiedRuns: EvalV3VerifiedRunRecord[] = [];
     for (const run of runs) {
-      assertCandidateModelAllowed(run.model);
       const task = taskMap.get(run.taskId);
       if (!task) throw new Error(`Unknown taskId "${run.taskId}" in run ${run.runId}`);
       const v = await verifyAnswer(run.answer ?? "", toV2AnswerKey(task), {

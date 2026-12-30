@@ -36,9 +36,9 @@ When `--models` is omitted from `plan`, Eval v3 uses a balanced 4-model roster a
 | `deepseek-v4.1-flash` | `open_weaker` | `opencode` | default |
 | `claude-opus-5-6` | `frontier` | `claudeAgent` | `effort: high` |
 | `gemini-4-neon` | `frontier` | `antigravity` | `thought_level: high` |
-| `gpt-6.2-astra` | `frontier` | `codex` | `reasoningEffort: high` |
+| `gpt-6.3-astra` | `frontier` | `codex` | `reasoningEffort: high` |
 
-*(You can also pass any custom roster via `--models`, e.g. adding `claude-sonnet-5-6:frontier:claudeAgent` or `claude-haiku-5-5:open_weaker:claudeAgent`. **`gpt-6.3-astra` is strictly reserved for blind judging** and rejected as a candidate.)*
+*(You can also pass any custom roster via `--models`, e.g. adding `claude-sonnet-5-6:frontier:claudeAgent` or `claude-haiku-5-5:open_weaker:claudeAgent`.)*
 
 ## Five Conditions
 
@@ -50,7 +50,7 @@ When `--models` is omitted from `plan`, Eval v3 uses a balanced 4-model roster a
 
 ## Anti-Bias Safeguards
 
-- **`gpt-6.3-astra` is strictly reserved for blind judging** (`assertCandidateModelAllowed` rejects it as a candidate runner).
+- **Cross-lab blind judging:** Any frontier model (`gemini-4-neon`, `gpt-6.3-astra`, or `claude-opus-5-6`) can serve as the blind judge — `plan` emits a `crossLabJudgeMap` so no model grades its own runs (e.g., `gemini-4-neon` judges `gpt-6.3-astra`, while `gpt-6.3-astra` judges DeepSeek/Claude/Gemini).
 - **Two-Stage Blind Judging (no leakage):** Stage A shows *only* the prompt and randomized anonymous answers to score substantive quality & usefulness (zero condition labels, tool traces, or URL verification cards). Stage B evaluates primary evidence support separately so verification cards never leak which condition was used.
 - **No research-only bonuses:** Cross-condition scoring removes v2's `BeyondTop3` bonus and accepts independently verified alternative primary sources.
 - **Explicit missing/timeout accounting:** Paired task-level 95% bootstrap confidence intervals report exact `nPaired` and missing counts rather than silently dropping failures.
@@ -64,7 +64,7 @@ npx tsx evals/v3/run-eval.ts validate
 # 2. Revalidate live evidence anchors before starting a wave
 npx tsx evals/v3/run-eval.ts revalidate
 
-# 3. Generate an interleaved smoke or full run plan (defaults to DeepSeek + Claude Opus 5.6 + Gemini 4 Neon + GPT 6.2 Astra)
+# 3. Generate an interleaved smoke or full run plan (defaults to DeepSeek + Claude Opus 5.6 + Gemini 4 Neon + GPT 6.3 Astra)
 npx tsx evals/v3/run-eval.ts plan \
   --tier smoke \
   --out evals/v3/out/plan-smoke.json

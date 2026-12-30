@@ -105,7 +105,8 @@ export interface EvalV3TasksFile {
   version: string;
   wave: string;
   createdAt: string;
-  reservedBlindJudgeModels: string[];
+  /** Recommended blind judge models (cross-lab judging avoids self-preference bias). */
+  recommendedBlindJudges: string[];
   smokeTaskIds: string[];
   twoTurnTaskIds: string[];
   tasks: EvalV3Task[];

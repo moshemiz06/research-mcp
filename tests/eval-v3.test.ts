@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ALL_V3_CONDITIONS,
-  assertCandidateModelAllowed,
   CONDITION_SPECS,
   DEFAULT_V3_CANDIDATE_MODELS,
+  pickCrossLabJudge,
 } from "../evals/v3/conditions.js";
 import {
   buildBlindJudgePackets,
@@ -91,23 +91,22 @@ describe("Eval v3 task suite & invariants", () => {
     expect(ALL_V3_CONDITIONS).toHaveLength(5);
   });
 
-  it("includes Claude in the default candidate roster and rejects reserved blind judge gpt-6.3-astra", () => {
-    expect(DEFAULT_V3_CANDIDATE_MODELS.some((m) => m.model.startsWith("claude-") && m.provider === "claudeAgent")).toBe(
+  it("includes Claude and GPT 6.3 Astra in the default candidate roster and assigns cross-lab blind judges", () => {
+    expect(DEFAULT_V3_CANDIDATE_MODELS.some((m) => m.model === "claude-opus-5-6" && m.provider === "claudeAgent")).toBe(
       true,
     );
-    for (const m of DEFAULT_V3_CANDIDATE_MODELS) {
-      expect(() => assertCandidateModelAllowed(m.model)).not.toThrow();
-    }
-    expect(() => assertCandidateModelAllowed("gpt-6.3-astra")).toThrow(/reserved exclusively/i);
-    expect(() => assertCandidateModelAllowed("GPT-6.3-Astra-High")).toThrow(/reserved exclusively/i);
-    expect(() => assertCandidateModelAllowed("claude-opus-5-6")).not.toThrow();
-    expect(() => assertCandidateModelAllowed("deepseek-v4.1-flash")).not.toThrow();
+    expect(DEFAULT_V3_CANDIDATE_MODELS.some((m) => m.model === "gpt-6.3-astra" && m.provider === "codex")).toBe(true);
+    expect(pickCrossLabJudge("gpt-6.3-astra")).toBe("gemini-4-neon");
+    expect(pickCrossLabJudge("gemini-4-neon")).toBe("gpt-6.3-astra");
+    expect(pickCrossLabJudge("claude-opus-5-6")).toBe("gpt-6.3-astra");
   });
 
-  it("builds interleaved execution plans with default roster (including Claude) and linked Turn 2 forks", () => {
+  it("builds interleaved execution plans with default roster (including Claude & GPT 6.3 Astra) and linked Turn 2 forks", () => {
     const defaultSmoke = buildExecutionPlan({ tasksFile, tier: "smoke" });
     expect(defaultSmoke.models).toHaveLength(DEFAULT_V3_CANDIDATE_MODELS.length);
     expect(defaultSmoke.trials.some((t) => t.model === "claude-opus-5-6" && t.provider === "claudeAgent")).toBe(true);
+    expect(defaultSmoke.trials.some((t) => t.model === "gpt-6.3-astra" && t.provider === "codex")).toBe(true);
+    expect(defaultSmoke.crossLabJudgeMap["gpt-6.3-astra"]).toBe("gemini-4-neon");
 
     const smokePlan = buildExecutionPlan({
       tasksFile,
