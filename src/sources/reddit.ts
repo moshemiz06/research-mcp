@@ -269,6 +269,197 @@ return { blocked: null, rows };
   }
 }
 
+export interface RedditThreadData {
+  id?: string;
+  title: string;
+  selftext?: string;
+  subreddit?: string;
+  author?: string;
+  score?: number;
+  num_comments?: number;
+  permalink?: string;
+  url?: string;
+  created_utc?: number;
+  comments: Array<{
+    author?: string;
+    score?: number;
+    body: string;
+  }>;
+}
+
+export function buildRedditThreadInspection(
+  postId: string,
+  post: RedditThreadData,
+  maxChars: number,
+  backend?: string,
+): InspectionResult {
+  const permalink = post.permalink
+    ? post.permalink.startsWith("http")
+      ? post.permalink
+      : `https://www.reddit.com${post.permalink.startsWith("/") ? post.permalink : `/${post.permalink}`}`
+    : `https://www.reddit.com/comments/${postId}/`;
+  const canonicalKeys = new Set<string>([`reddit:${postId}`]);
+  const links: ArtifactLink[] = [
+    { type: "discussion", url: permalink, label: "Reddit", canonicalKey: `reddit:${postId}` },
+  ];
+  if (post.url && /^https?:\/\//i.test(post.url) && !/reddit\.com|redd\.it/i.test(post.url)) {
+    const c = classifyUrl(post.url);
+    links.push(c.link);
+    for (const k of c.canonicalKeys) canonicalKeys.add(k);
+  }
+
+  const sections: Array<{ heading: string; content: string }> = [];
+  if (post.selftext?.trim()) {
+    const ext = extractLinksAndKeysFromText(post.selftext);
+    links.push(...ext.links);
+    for (const k of ext.canonicalKeys) canonicalKeys.add(k);
+    sections.push({
+      heading: "Post Body",
+      content: truncateText(post.selftext.trim(), Math.floor(maxChars * 0.5)),
+    });
+  }
+  const comments = post.comments
+    .filter((c) => {
+      const body = c.body?.trim();
+      if (!body || body === "[deleted]" || body === "[removed]") return false;
+      if (c.author?.toLowerCase() === "automoderator") return false;
+      return true;
+    })
+    .slice(0, 12)
+    .map((c) => {
+      const ext = extractLinksAndKeysFromText(c.body.slice(0, 1500));
+      links.push(...ext.links);
+      for (const k of ext.canonicalKeys) canonicalKeys.add(k);
+      const pts = c.score !== undefined ? ` (${c.score} pts)` : "";
+      return `- **u/${c.author ?? "anon"}**${pts}: ${truncateText(c.body.trim(), 500)}`;
+    });
+  if (comments.length > 0) {
+    sections.push({
+      heading: `Top Comments (${comments.length} shown)`,
+      content: truncateText(comments.join("\n"), Math.floor(maxChars * 0.6)),
+    });
+  }
+
+  return {
+    target: `reddit:${postId}`,
+    kind: "discussion",
+    source: "reddit",
+    title: post.subreddit ? `[r/${post.subreddit}] ${post.title}` : post.title,
+    url: permalink,
+    summary: truncateText(post.selftext || post.title, 350),
+    authors: post.author ? [`u/${post.author}`] : [],
+    publishedAt: post.created_utc ? new Date(post.created_utc * 1000).toISOString() : undefined,
+    metrics: { points: post.score, comments: post.num_comments },
+    tags: ["reddit", ...(post.subreddit ? [`r/${post.subreddit}`] : [])],
+    links: dedupeLinks(links),
+    canonicalKeys: [...canonicalKeys],
+    sections,
+    meta: backend ? { backend } : undefined,
+  };
+}
+
+async function inspectRedditThreadViaArdia(
+  postId: string,
+  maxChars: number,
+): Promise<InspectionResult> {
+  const sessionDir = await mkdtemp(join(tmpdir(), "research-mcp-reddit-inspect-"));
+  const threadUrl = `https://old.reddit.com/comments/${encodeURIComponent(postId)}/?sort=top`;
+
+  const script = `
+await new Promise(r => setTimeout(r, 800));
+const result = await page.evaluate(() => {
+  const txt = (document.body?.innerText || '').slice(0, 1200);
+  if (/verify you are human|captcha|whoa there, pardner|blocked by network security/i.test(txt)) {
+    return { blocked: 'Reddit presented an anti-bot/verification wall in Ardia; stopped without bypassing.' };
+  }
+  const titleEl = document.querySelector('#siteTable .top-matter a.title') || document.querySelector('.top-matter a.title');
+  const title = titleEl?.textContent?.trim() || '';
+  if (!title) {
+    if (/\\blog in\\b/i.test(document.title || '') || /continue with phone number|enter the 6-digit code/i.test(txt)) {
+      return { blocked: 'Reddit redirected to a login screen in Ardia; sign in to Reddit in Ardia to inspect threads.' };
+    }
+    return { blocked: 'Could not extract Reddit thread content from page.' };
+  }
+  const rawHref = titleEl?.getAttribute('href') || '';
+  const url = rawHref.startsWith('http') ? rawHref : undefined;
+  const sub = document.querySelector('.pagename a')?.textContent?.trim() || undefined;
+  const author = document.querySelector('#siteTable .tagline a.author')?.textContent?.trim() || undefined;
+  const scoreRaw =
+    document.querySelector('#siteTable .score.unvoted')?.getAttribute('title') ||
+    document.querySelector('#siteTable .score.unvoted')?.textContent?.trim() || '';
+  const scoreMatch = scoreRaw.match(/(-?\\d+)/);
+  const commentsText = document.querySelector('#siteTable a.comments')?.textContent?.trim() || '';
+  const commentsMatch = commentsText.match(/(\\d+)/);
+  const timeAttr = document.querySelector('#siteTable .tagline time')?.getAttribute('datetime') || '';
+  const created_utc = timeAttr && Number.isFinite(Date.parse(timeAttr)) ? Math.floor(Date.parse(timeAttr) / 1000) : undefined;
+  const selftext = document.querySelector('#siteTable .usertext-body .md')?.innerText?.trim() || undefined;
+
+  const comments = [];
+  const commentEls = document.querySelectorAll('.commentarea > .sitetable > .thing.comment');
+  for (const el of commentEls) {
+    const cAuthor = el.querySelector(':scope > .entry .tagline a.author')?.textContent?.trim() || undefined;
+    const cScoreRaw =
+      el.querySelector(':scope > .entry .tagline .score.unvoted')?.getAttribute('title') ||
+      el.querySelector(':scope > .entry .tagline .score.unvoted')?.textContent?.trim() || '';
+    const cScoreMatch = cScoreRaw.match(/(-?\\d+)/);
+    const cBody = el.querySelector(':scope > .entry .usertext-body .md')?.innerText?.trim() || '';
+    if (cBody) {
+      comments.push({
+        author: cAuthor,
+        score: cScoreMatch ? Number(cScoreMatch[1]) : undefined,
+        body: cBody,
+      });
+    }
+    if (comments.length >= 15) break;
+  }
+
+  return {
+    blocked: null,
+    post: {
+      title,
+      selftext,
+      subreddit: sub,
+      author,
+      score: scoreMatch ? Number(scoreMatch[1]) : undefined,
+      num_comments: commentsMatch ? Number(commentsMatch[1]) : undefined,
+      permalink: location.pathname || undefined,
+      url,
+      created_utc,
+      comments,
+    },
+  };
+});
+return result;
+`;
+
+  try {
+    await execFileAsync("ardia", ["browse", "open", threadUrl, "--no-changes"], {
+      cwd: sessionDir,
+      timeout: 15_000,
+    });
+    const { stdout } = await execFileAsync("ardia", ["browse", "script", "--json", script], {
+      cwd: sessionDir,
+      timeout: 20_000,
+    });
+    const parsed = unwrapArdiaJson<{
+      blocked?: string | null;
+      post?: RedditThreadData;
+    }>(stdout);
+    if (parsed?.blocked) {
+      throw new Error(parsed.blocked);
+    }
+    if (!parsed?.post?.title) {
+      throw new Error(`Could not load Reddit thread ${postId} via Ardia.`);
+    }
+    return buildRedditThreadInspection(postId, parsed.post, maxChars, "ardia-reddit");
+  } finally {
+    await execFileAsync("ardia", ["browse", "close"], { cwd: sessionDir, timeout: 5_000 }).catch(
+      () => undefined,
+    );
+    await rm(sessionDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function inspectRedditThread(
   postId: string,
   maxChars: number,
@@ -305,57 +496,37 @@ export async function inspectRedditThread(
 
     const post = data[0]?.data?.children?.[0]?.data;
     if (!post?.title) throw new Error(`Could not load Reddit thread ${postId}`);
-    const permalink = post.permalink
-      ? `https://www.reddit.com${post.permalink}`
-      : `https://www.reddit.com/comments/${postId}/`;
-    const canonicalKeys = new Set<string>([`reddit:${postId}`]);
-    const links: ArtifactLink[] = [
-      { type: "discussion", url: permalink, label: "Reddit", canonicalKey: `reddit:${postId}` },
-    ];
-    if (post.url && /^https?:\/\//i.test(post.url) && !/reddit\.com/i.test(post.url)) {
-      const c = classifyUrl(post.url);
-      links.push(c.link);
-      for (const k of c.canonicalKeys) canonicalKeys.add(k);
-    }
-
-    const sections: Array<{ heading: string; content: string }> = [];
-    if (post.selftext?.trim()) {
-      const ext = extractLinksAndKeysFromText(post.selftext);
-      links.push(...ext.links);
-      for (const k of ext.canonicalKeys) canonicalKeys.add(k);
-      sections.push({ heading: "Post Body", content: truncateText(post.selftext.trim(), Math.floor(maxChars * 0.5)) });
-    }
     const comments = (data[1]?.data?.children ?? [])
       .map((c) => c.data)
-      .filter((c): c is NonNullable<typeof c> => Boolean(c?.body?.trim() && c.body !== "[deleted]"))
-      .slice(0, 12)
-      .map((c) => `- **u/${c.author ?? "anon"}** (${c.score ?? 0} pts): ${truncateText(c.body!.trim(), 500)}`);
-    if (comments.length > 0) {
-      sections.push({
-        heading: `Top Comments (${comments.length} shown)`,
-        content: truncateText(comments.join("\n"), Math.floor(maxChars * 0.6)),
-      });
-    }
+      .filter((c): c is NonNullable<typeof c> & { body: string } => Boolean(c?.body?.trim()))
+      .map((c) => ({ author: c.author, score: c.score, body: c.body }));
 
-    return {
-      target: `reddit:${postId}`,
-      kind: "discussion",
-      source: "reddit",
-      title: post.subreddit ? `[r/${post.subreddit}] ${post.title}` : post.title,
-      url: permalink,
-      summary: truncateText(post.selftext || post.title, 350),
-      authors: post.author ? [`u/${post.author}`] : [],
-      publishedAt: post.created_utc ? new Date(post.created_utc * 1000).toISOString() : undefined,
-      metrics: { points: post.score, comments: post.num_comments },
-      tags: ["reddit", ...(post.subreddit ? [`r/${post.subreddit}`] : [])],
-      links: dedupeLinks(links),
-      canonicalKeys: [...canonicalKeys],
-      sections,
-    };
+    return buildRedditThreadInspection(
+      postId,
+      {
+        id: post.id,
+        title: post.title,
+        selftext: post.selftext,
+        subreddit: post.subreddit,
+        author: post.author,
+        score: post.score,
+        num_comments: post.num_comments,
+        permalink: post.permalink,
+        url: post.url,
+        created_utc: post.created_utc,
+        comments,
+      },
+      maxChars,
+      "reddit-oauth",
+    );
+  }
+
+  if (await hasArdiaBinary()) {
+    return inspectRedditThreadViaArdia(postId, maxChars);
   }
 
   throw new Error(
-    `Inspecting Reddit thread ${postId} requires REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET (Reddit blocks unauthenticated JSON API access).`,
+    `Inspecting Reddit thread ${postId} requires REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET, or a local Ardia browser signed in to Reddit.`,
   );
 }
 
@@ -385,8 +556,9 @@ export class RedditAdapter implements SourceAdapter {
         name: this.name,
         available: true,
         configured: false,
-        backend: "ardia (opt-in via --sources reddit)",
-        reason: "Opt-in via --sources reddit (or set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for automatic API search).",
+        backend: "ardia (opt-in via --sources reddit + inspect)",
+        reason:
+          "Opt-in via --sources reddit and research inspect (or set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for automatic API search).",
         domains: [...this.domains],
       };
     }

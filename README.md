@@ -71,7 +71,7 @@ Add `--json` to any command for structured JSON output, or `--no-cache` to bypas
 - **Packages** (npm, crates.io, and PyPI search + direct latest-version lookups and native `inspect` with license & upstream repo)
 
 **Pluggable backends:**
-- **Reddit:** Automatic when free `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` are set, or opt-in via `--sources reddit` with local Ardia browser.
+- **Reddit:** Automatic when free `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` are set, or opt-in via `--sources reddit` (and `research inspect` on Reddit threads) with local Ardia browser.
 - **X (Twitter) (`RESEARCH_MCP_X_PROVIDER=auto|xai|xapi|ardia-grok|ardia|off`):** Local Ardia Grok (`--with-x`, $0), `XAI_API_KEY` (`x_search`), or `X_BEARER_TOKEN` (X API v2).
 - **Optional extras:** `EXA_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`.
 
