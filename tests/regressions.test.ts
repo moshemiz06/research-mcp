@@ -6,7 +6,6 @@ import { runCli } from "../src/cli.js";
 import { ResearchEngine } from "../src/core/engine.js";
 import { extractMatchingBlocks } from "../src/core/inspectors.js";
 import { clusterAndRankArtifacts } from "../src/core/linker.js";
-import { addWatch, loadRadarState, runRadar } from "../src/core/radar.js";
 import { formatBriefOutput, formatInspectionOutput, formatPulseOutput } from "../src/format.js";
 import { buildArxivSearchQuery } from "../src/sources/arxiv.js";
 import { BlogsAdapter, resetBlogMemoryCache } from "../src/sources/blogs.js";
@@ -217,49 +216,6 @@ describe("regression suite from code review", () => {
     );
   });
 
-  it("preserves concurrent watches, surfaces total outages without advancing lastCheckedAt, and throws on corrupt radar JSON", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "research-mcp-radar-reg-"));
-    const statePath = join(dir, "state.json");
-    try {
-      await addWatch("topic one", { statePath });
-
-      // Simulate a concurrent watch add happening DURING the search call
-      const slowAdapter: SourceAdapter = {
-        id: "github",
-        name: "Slow GH",
-        description: "slow",
-        domains: ["general"],
-        async getStatus() {
-          return { id: "github", name: "Slow GH", available: true, configured: true, domains: ["general"] };
-        },
-        async search() {
-          await addWatch("topic two", { statePath });
-          return {
-            source: "github",
-            durationMs: 5,
-            artifacts: [],
-            warning: "network down",
-          };
-        },
-      };
-
-      const engine = new ResearchEngine(new SourceRegistry([slowAdapter]));
-      const out = await runRadar(engine, { statePath, topic: "topic one" });
-      expect(out.reports[0]!.allSourcesFailed).toBe(true);
-
-      const saved = await loadRadarState(statePath);
-      // Concurrent watch "topic two" survived, and failed "topic one" did not advance lastCheckedAt
-      expect(saved.watches.map((w) => w.query).sort()).toEqual(["topic one", "topic two"]);
-      expect(saved.watches.find((w) => w.query === "topic one")?.lastCheckedAt).toBeUndefined();
-
-      // Corrupt JSON throws cleanly instead of silently wiping state
-      await writeFile(statePath, "{not valid json", "utf8");
-      await expect(loadRadarState(statePath)).rejects.toThrow("invalid JSON");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("strictly enforces the brief maxChars budget and validates CLI flags", async () => {
     const longText = "x".repeat(4000);
     const makeDive = (i: number) => ({
@@ -311,7 +267,7 @@ describe("regression suite from code review", () => {
     await expect(runCli(["search", "test", "--sources", "--json"])).rejects.toThrow(
       'Flag "--sources" requires a value',
     );
-    await expect(runCli(["watch", "add", "test", "--domain", "notadomain"])).rejects.toThrow(
+    await expect(runCli(["search", "test", "--domain", "notadomain"])).rejects.toThrow(
       'Invalid --domain "notadomain"',
     );
   });
@@ -578,7 +534,6 @@ describe("regression suite from code review", () => {
     const out = await engine.brief({
       query: "Yjs Automerge Loro Rust TypeScript CRDT",
       domain: "software",
-      includeSaved: false,
       inspectTop: 3,
     });
     const inspectedIds = out.deepDives.map((d) => d.cluster.primary.id).sort();

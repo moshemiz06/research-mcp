@@ -28,7 +28,6 @@ import {
   type OpenAlexWork,
 } from "../sources/openalex.js";
 import { inferDomain, SourceRegistry } from "../sources/registry.js";
-import { findRelevantBookmarks, type BookmarkMatch } from "./bookmarks.js";
 import { inspectArtifact } from "./inspectors.js";
 import { clusterAndRankArtifacts } from "./linker.js";
 
@@ -46,7 +45,6 @@ export interface ResearchSearchOutput {
   }>;
   totalArtifacts: number;
   clusters: ClusteredResult[];
-  savedBookmarks?: BookmarkMatch[];
   cacheHit?: boolean;
 }
 
@@ -73,7 +71,6 @@ export interface ResearchBriefOutput {
     inspectError?: string;
   }>;
   additionalResults: ClusteredResult[];
-  savedBookmarks?: BookmarkMatch[];
   warnings: string[];
   sourceStats?: ResearchSearchOutput["sourceStats"];
   cacheHit?: boolean;
@@ -192,7 +189,6 @@ export class ResearchEngine {
     domain?: DomainCategory;
     sources?: SourceId[];
     includeX?: boolean;
-    includeSaved?: boolean;
     noCache?: boolean;
     preferFresh?: boolean;
     adapterDeadlineMs?: number;
@@ -205,7 +201,6 @@ export class ResearchEngine {
     const recency = params.recency ?? "any";
     const sort = params.sort ?? "relevance";
     const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
-    const includeSaved = params.includeSaved ?? true;
     const noCache = Boolean(params.noCache);
 
     const cacheKey = JSON.stringify({
@@ -334,16 +329,7 @@ export class ResearchEngine {
       baseResult.cacheHit = true;
     }
 
-    if (!includeSaved) {
-      return baseResult;
-    }
-
-    const savedBookmarks = await findRelevantBookmarks(params.query, { limit: 3 }).catch(
-      () => [] as BookmarkMatch[],
-    );
-    return savedBookmarks.length > 0
-      ? { ...baseResult, savedBookmarks }
-      : baseResult;
+    return baseResult;
   }
 
   async trending(params: {
@@ -539,7 +525,6 @@ export class ResearchEngine {
       domain: resolvedDomain,
       sources: fastSources,
       includeX: false,
-      includeSaved: false,
       noCache: params.noCache,
       preferFresh: true,
       adapterDeadlineMs: 1_550,
@@ -573,7 +558,6 @@ export class ResearchEngine {
     domain?: DomainCategory;
     sources?: SourceId[];
     includeX?: boolean;
-    includeSaved?: boolean;
     noCache?: boolean;
     adapterDeadlineMs?: number;
     recency?: RecencyWindow;
@@ -594,7 +578,6 @@ export class ResearchEngine {
       domain: params.domain,
       sources: params.sources,
       includeX: params.includeX,
-      includeSaved: params.includeSaved,
       noCache: params.noCache,
       recency: params.recency,
       sort: params.sort,
@@ -611,7 +594,6 @@ export class ResearchEngine {
           domain: params.domain ?? searchOut.resolvedDomain,
           sources: params.sources,
           includeX: false,
-          includeSaved: false,
           noCache: params.noCache,
           adapterDeadlineMs: 3_500,
           recency: params.recency,
@@ -764,9 +746,6 @@ export class ResearchEngine {
       maxChars: totalBudget,
       deepDives,
       additionalResults,
-      ...(searchOut.savedBookmarks && searchOut.savedBookmarks.length > 0
-        ? { savedBookmarks: searchOut.savedBookmarks }
-        : {}),
       warnings,
       sourceStats: searchOut.sourceStats,
       cacheHit: searchOut.cacheHit,

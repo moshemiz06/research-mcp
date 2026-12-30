@@ -60,15 +60,10 @@ describe("MCP server protocol integration", () => {
       "find_related",
       "inspect_artifact",
       "list_sources",
-      "remove_bookmark",
       "research_brief",
       "research_pulse",
-      "research_radar",
       "research_search",
       "research_trending",
-      "save_bookmark",
-      "search_saved",
-      "sync_bookmarks",
     ]);
 
     const prompts = await client.listPrompts();
