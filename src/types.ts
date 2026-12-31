@@ -21,6 +21,14 @@ export type SourceId =
 
 export type DomainCategory = "auto" | "ai" | "science" | "math" | "software" | "general";
 
+export type QueryIntent =
+  | "auto"
+  | "exploratory"
+  | "release_bug"
+  | "benchmark_eval"
+  | "paper_deep"
+  | "community_consensus";
+
 export type ArtifactKind =
   | "paper"
   | "repo"
@@ -91,11 +99,25 @@ export interface ClusteredResult {
   allLinks: ArtifactLink[];
   relevance: number;
   score: number;
+  /** Marked true when promoted via a reserved fresh/rising gem slot. */
+  isFreshGem?: boolean;
+  /** Optional semantic reranker score (0-1) when local reranker is active. */
+  rerankScore?: number;
+}
+
+export interface KeyPersonSummary {
+  name: string;
+  count: number;
+  sources: SourceId[];
+  sampleIds: string[];
 }
 
 export interface SearchQuery {
   query: string;
+  /** Optional alternate phrasings of the same topic (0-3) for broader recall. */
+  altQueries?: string[];
   domain: DomainCategory;
+  intent?: QueryIntent;
   recency: RecencyWindow;
   sort: SortMode;
   limit: number;
@@ -108,6 +130,7 @@ export interface SearchQuery {
     language?: string;
     arxivCategory?: string;
     xHandles?: string[];
+    includeDomains?: string[];
   };
 }
 

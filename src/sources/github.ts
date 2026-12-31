@@ -220,16 +220,40 @@ export class GitHubAdapter implements SourceAdapter {
 
       const runParallelFlagship = Boolean(parallelFlagshipQuery);
 
-      const [primaryItems, flagshipItems] = runParallelFlagship
-        ? await Promise.all([
-            runQuery(lexical),
-            runQuery(
+      // Fresh-gem lane: when searching by relevance with no narrow recency filter and
+      // we aren't under a tight pulse deadline, pull a small recent-window slice (created
+      // within 180d, >= 5 stars) in parallel so brand-new niche repos aren't buried by
+      // 50k-star classics before ranking even sees them.
+      const runFreshLane =
+        query.sort === "relevance" &&
+        query.recency === "any" &&
+        !comparisonQuery &&
+        (query.deadlineMs === undefined || query.deadlineMs >= 3_500) &&
+        process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1";
+
+      const freshCutoffIso = toIsoDate(new Date(Date.now() - 180 * 24 * 60 * 60 * 1000));
+      const topicSlug =
+        lexicalTerms.length >= 1 && lexicalTerms.length <= 3
+          ? lexicalTerms.join("-").toLowerCase().replace(/[^a-z0-9-]/g, "")
+          : undefined;
+      const freshLaneQuery =
+        topicSlug && topicSlug.length >= 4 && topicSlug.length <= 35
+          ? `(${lexical} OR topic:${topicSlug}) created:>=${freshCutoffIso} stars:>=5`
+          : `${lexical} created:>=${freshCutoffIso} stars:>=5`;
+
+      const [primaryItems, flagshipItems, freshItems] = await Promise.all([
+        runQuery(lexical),
+        runParallelFlagship
+          ? runQuery(
               parallelFlagshipQuery!,
               "stars",
               Math.min(comparisonQuery ? 8 : 6, Math.max(query.limit, 6)),
-            ).catch(() => [] as GithubRepoItem[]),
-          ])
-        : [await runQuery(lexical), [] as GithubRepoItem[]];
+            ).catch(() => [] as GithubRepoItem[])
+          : Promise.resolve([] as GithubRepoItem[]),
+        runFreshLane
+          ? runQuery(freshLaneQuery, "stars", 5).catch(() => [] as GithubRepoItem[])
+          : Promise.resolve([] as GithubRepoItem[]),
+      ]);
 
       const rankedItems: Array<{ repo: GithubRepoItem; rank: number }> = [];
       const seen = new Set<string>();
@@ -247,6 +271,13 @@ export class GitHubAdapter implements SourceAdapter {
           // Give parallel flagship matches their own rank (+1 offset) rather than
           // penalizing them behind every exact-match niche repo.
           rankedItems.push({ repo, rank: i + 1 });
+        }
+      });
+      freshItems.forEach((repo, i) => {
+        const key = repo.full_name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          rankedItems.push({ repo, rank: i + 2 });
         }
       });
 

@@ -11,7 +11,7 @@ import {
   formatTrendingOutput,
 } from "./format.js";
 import { createResearchServer } from "./server.js";
-import type { DomainCategory, RecencyWindow, SortMode, SourceId } from "./types.js";
+import type { DomainCategory, QueryIntent, RecencyWindow, SortMode, SourceId } from "./types.js";
 import {
   clearUsageLogs,
   defaultUsageLogPath,
@@ -32,6 +32,8 @@ interface ParsedArgs {
 const VALUE_FLAGS = new Set([
   "--domain",
   "-d",
+  "--intent",
+  "--alt",
   "--sources",
   "-s",
   "--recency",
@@ -54,6 +56,14 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const VALID_DOMAINS = new Set<DomainCategory>(["auto", "ai", "science", "math", "software", "general"]);
+const VALID_INTENTS = new Set<QueryIntent>([
+  "auto",
+  "exploratory",
+  "release_bug",
+  "benchmark_eval",
+  "paper_deep",
+  "community_consensus",
+]);
 const VALID_RECENCY = new Set<RecencyWindow>(["day", "week", "month", "year", "any"]);
 const VALID_SORT = new Set<SortMode>(["relevance", "recent", "popular"]);
 const VALID_SOURCES = new Set<SourceId>([
@@ -131,6 +141,14 @@ function parseDomain(raw?: string): DomainCategory {
   return raw as DomainCategory;
 }
 
+function parseIntent(raw?: string): QueryIntent {
+  if (!raw) return "auto";
+  if (!VALID_INTENTS.has(raw as QueryIntent)) {
+    throw new Error(`Invalid --intent "${raw}". Valid values: ${[...VALID_INTENTS].join(", ")}.`);
+  }
+  return raw as QueryIntent;
+}
+
 function parseRecency(raw?: string, fallback: RecencyWindow = "any"): RecencyWindow {
   if (!raw) return fallback;
   if (!VALID_RECENCY.has(raw as RecencyWindow)) {
@@ -201,6 +219,8 @@ Commands:
 
 Common options:
   -d, --domain <auto|ai|science|math|software|general>
+  --intent <auto|exploratory|release_bug|benchmark_eval|paper_deep|community_consensus>
+  --alt "<alt phrasing>"                 (search/brief) Repeatable alternate phrasing (up to 3)
   -s, --sources <a,b,...>                Explicit source IDs (e.g. github,blogs,openreview,datasets,x)
   --with-x                               Include X/Twitter (via local Ardia Grok or XAI_API_KEY)
   -r, --recency <day|week|month|year|any>
@@ -337,7 +357,9 @@ export async function runCli(argv: string[]): Promise<void> {
     try {
       const result = await engine.brief({
         query,
+        altQueries: parsed.multiValues.get("--alt"),
         domain: parseDomain(getVal(parsed, "--domain", "-d")),
+        intent: parseIntent(getVal(parsed, "--intent")),
         sources: parseSources(getVal(parsed, "--sources", "-s")),
         includeX: parsed.flags.has("--with-x"),
         noCache: parsed.flags.has("--no-cache"),
@@ -403,7 +425,9 @@ export async function runCli(argv: string[]): Promise<void> {
     try {
       const result = await engine.search({
         query,
+        altQueries: parsed.multiValues.get("--alt"),
         domain: parseDomain(getVal(parsed, "--domain", "-d")),
+        intent: parseIntent(getVal(parsed, "--intent")),
         sources: parseSources(getVal(parsed, "--sources", "-s")),
         includeX: parsed.flags.has("--with-x"),
         noCache: parsed.flags.has("--no-cache"),

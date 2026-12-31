@@ -1,6 +1,7 @@
 import type {
   ArtifactKind,
   ClusteredResult,
+  KeyPersonSummary,
   ResearchArtifact,
   SortMode,
   SourceId,
@@ -271,14 +272,36 @@ function diversityBucket(kind: ArtifactKind): string {
   return kind;
 }
 
+function isFreshCluster(cluster: ClusteredResult, nowMs: number, maxAgeDays = 90): boolean {
+  let newestTs = 0;
+  for (const a of [cluster.primary, ...cluster.corroborations]) {
+    for (const raw of [a.publishedAt, a.updatedAt]) {
+      if (!raw) continue;
+      const ts = Date.parse(raw);
+      if (!Number.isNaN(ts) && ts <= nowMs + 86_400_000) {
+        newestTs = Math.max(newestTs, ts);
+      }
+    }
+  }
+  if (newestTs === 0) return false;
+  return (nowMs - newestTs) / (24 * 60 * 60 * 1000) <= maxAgeDays;
+}
+
 /**
- * Light greedy diversity re-ranking with a relevance gate:
- * only clusters meeting the relevance bar receive diversity relief,
- * preventing weak/tangential items from jumping ahead of strong hits.
+ * Light greedy diversity re-ranking with a relevance gate + reserved Fresh/Rising Gem slots:
+ * - Only clusters meeting the relevance bar receive diversity relief.
+ * - Up to 2 slots (when limit >= 8 and sorting by relevance) are reserved for high-relevance,
+ *   fresh (<= 90d) work so brand-new low-star gems aren't crowded out by older classics.
  */
 function diversifyClusters(
   sorted: ClusteredResult[],
-  options: { limit?: number; hasQuery: boolean },
+  options: {
+    limit?: number;
+    hasQuery: boolean;
+    nowMs: number;
+    sort: SortMode;
+    reserveFreshSlots?: boolean;
+  },
 ): ClusteredResult[] {
   // Apply relevance floor when a search query is present
   const RELEVANCE_FLOOR = 0.28;
@@ -296,7 +319,17 @@ function diversifyClusters(
   const bucketCounts = new Map<string, number>();
   const targetCount = options.limit ? Math.min(options.limit, remaining.length) : remaining.length;
 
-  while (selected.length < targetCount && remaining.length > 0) {
+  const wantFreshReservation =
+    options.reserveFreshSlots !== false &&
+    options.hasQuery &&
+    options.sort === "relevance" &&
+    targetCount >= 8 &&
+    process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1";
+
+  const reservedFreshSlots = wantFreshReservation ? 2 : 0;
+  const mainTarget = Math.max(1, targetCount - reservedFreshSlots);
+
+  while (selected.length < mainTarget && remaining.length > 0) {
     let bestIdx = 0;
     let bestAdjusted = -Infinity;
 
@@ -327,24 +360,173 @@ function diversifyClusters(
     bucketCounts.set(bucket, (bucketCounts.get(bucket) ?? 0) + 1);
   }
 
+  // Reserve up to 2 slots for fresh (<= 90d), high-relevance gems that weren't already selected
+  if (reservedFreshSlots > 0 && remaining.length > 0) {
+    const alreadyFreshCount = selected.filter(
+      (c) => isFreshCluster(c, options.nowMs, 90) && c.relevance >= 0.45,
+    ).length;
+    const neededFresh = Math.max(0, reservedFreshSlots - alreadyFreshCount);
+
+    for (let n = 0; n < neededFresh && selected.length < targetCount; n++) {
+      let bestFreshIdx = -1;
+      let bestFreshScore = -Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const cand = remaining[i]!;
+        if (cand.primary.kind === "post") continue;
+        if (cand.relevance < 0.45) continue;
+        if (!isFreshCluster(cand, options.nowMs, 90)) continue;
+        const freshScore = cand.relevance * 3 + cand.score * 0.5;
+        if (freshScore > bestFreshScore) {
+          bestFreshScore = freshScore;
+          bestFreshIdx = i;
+        }
+      }
+      if (bestFreshIdx === -1) break;
+      const [gem] = remaining.splice(bestFreshIdx, 1);
+      if (gem) {
+        selected.push({ ...gem, isFreshGem: true });
+      }
+    }
+  }
+
+  // Fill any remaining slots up to targetCount with standard greedy diversity
+  while (selected.length < targetCount && remaining.length > 0) {
+    let bestIdx = 0;
+    let bestAdjusted = -Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const candidate = remaining[i]!;
+      const bucket = diversityBucket(candidate.primary.kind);
+      const count = bucketCounts.get(bucket) ?? 0;
+      const qualityMultiplier =
+        !options.hasQuery || candidate.relevance >= 0.42 || candidate.sources.length >= 2
+          ? 1.0
+          : 0.72;
+      const decayStep = bucket === "social" ? 0.5 : bucket === "video" ? 0.65 : 0.2;
+      const adjusted = (candidate.score * qualityMultiplier) / (1 + count * decayStep);
+      if (adjusted > bestAdjusted) {
+        bestAdjusted = adjusted;
+        bestIdx = i;
+      }
+    }
+    const [picked] = remaining.splice(bestIdx, 1);
+    if (!picked) break;
+    selected.push(picked);
+    const bucket = diversityBucket(picked.primary.kind);
+    bucketCounts.set(bucket, (bucketCounts.get(bucket) ?? 0) + 1);
+  }
+
   return selected;
+}
+
+const GENERIC_AUTHOR_NAMES = new Set([
+  "unknown",
+  "anonymous",
+  "admin",
+  "bot",
+  "github",
+  "huggingface",
+  "arxiv",
+  "openai",
+  "anthropic engineering",
+  "hugging face blog",
+  "cloudflare blog",
+  "google deepmind",
+]);
+
+/**
+ * Surfaces recurring authors, researchers, and GitHub/HF orgs appearing across
+ * >= 2 distinct ranked clusters so agents immediately see WHO the key builders
+ * in a niche are (rather than only returning documents).
+ */
+export function extractKeyPeople(
+  clusters: ClusteredResult[],
+  options: { maxPeople?: number; minClusters?: number } = {},
+): KeyPersonSummary[] {
+  const maxPeople = options.maxPeople ?? 5;
+  const minClusters = options.minClusters ?? 2;
+
+  const stats = new Map<
+    string,
+    {
+      displayName: string;
+      clusterIds: Set<string>;
+      sources: Set<SourceId>;
+      relevanceSum: number;
+    }
+  >();
+
+  for (const cluster of clusters) {
+    if (cluster.relevance < 0.25) continue;
+    const seenInCluster = new Set<string>();
+    const allMembers = [cluster.primary, ...cluster.corroborations];
+
+    for (const member of allMembers) {
+      if (member.source === "blogs") continue;
+      for (const rawAuthor of member.authors) {
+        const cleaned = rawAuthor.replace(/^@/, "").trim();
+        if (cleaned.length < 3 || cleaned.length > 60) continue;
+        const norm = cleaned.toLowerCase().replace(/\s+/g, " ");
+        if (GENERIC_AUTHOR_NAMES.has(norm)) continue;
+        if (seenInCluster.has(norm)) continue;
+        seenInCluster.add(norm);
+
+        const existing = stats.get(norm);
+        if (existing) {
+          existing.clusterIds.add(cluster.primary.id);
+          existing.sources.add(member.source);
+          existing.relevanceSum += cluster.relevance;
+          if (cleaned.length > existing.displayName.length) {
+            existing.displayName = cleaned;
+          }
+        } else {
+          stats.set(norm, {
+            displayName: cleaned,
+            clusterIds: new Set([cluster.primary.id]),
+            sources: new Set([member.source]),
+            relevanceSum: cluster.relevance,
+          });
+        }
+      }
+    }
+  }
+
+  return [...stats.values()]
+    .filter((entry) => entry.clusterIds.size >= minClusters)
+    .sort(
+      (a, b) =>
+        b.clusterIds.size - a.clusterIds.size ||
+        b.sources.size - a.sources.size ||
+        b.relevanceSum - a.relevanceSum,
+    )
+    .slice(0, maxPeople)
+    .map((entry) => ({
+      name: entry.displayName,
+      count: entry.clusterIds.size,
+      sources: [...entry.sources],
+      sampleIds: [...entry.clusterIds].slice(0, 3),
+    }));
 }
 
 export function clusterAndRankArtifacts(
   artifacts: ResearchArtifact[],
   options: {
     query: string;
+    altQueries?: string[];
     sort: SortMode;
     nowMs?: number;
     limit?: number;
     preferFresh?: boolean;
+    reserveFreshSlots?: boolean;
   },
 ): ClusteredResult[] {
   if (artifacts.length === 0) return [];
   const nowMs = options.nowMs ?? Date.now();
   const conceptGroups = expandQueryConcepts(options.query);
+  const altConceptGroups = (options.altQueries ?? [])
+    .map((q) => expandQueryConcepts(q))
+    .filter((g) => g.length > 0);
   const comparisonEntities = extractComparisonEntities(options.query);
-  const hasQuery = conceptGroups.length > 0;
+  const hasQuery = conceptGroups.length > 0 || altConceptGroups.length > 0;
 
   // Step 1: exact dedupe by artifact.id
   const unique: ResearchArtifact[] = [];
@@ -468,7 +650,14 @@ export function clusterAndRankArtifacts(
     const isDirectMatch = bestSourceRank < 0;
     const rankSignal = 1 / Math.max(0.4, 1 + bestSourceRank * 0.3);
     const rawRelevance = Math.max(
-      ...members.map((m) => computeQueryOverlap(conceptGroups, m, comparisonEntities)),
+      ...members.map((m) => {
+        let best = computeQueryOverlap(conceptGroups, m, comparisonEntities);
+        for (const altGroups of altConceptGroups) {
+          // Slight 0.96 factor for alternate phrasings so exact primary matches break ties cleanly
+          best = Math.max(best, computeQueryOverlap(altGroups, m) * 0.96);
+        }
+        return best;
+      }),
     );
     const relevance = isDirectMatch ? Math.max(0.85, rawRelevance) : rawRelevance;
     const engagementSignal = computeEngagementScore(members);
@@ -477,6 +666,10 @@ export function clusterAndRankArtifacts(
     const directBonus = isDirectMatch ? 1.8 : 0;
     const authorityMultiplier = computeSocialAuthorityMultiplier(primary, sources, allLinks);
 
+    // Gate popularity by relevance so fame breaks ties among exact matches instead of
+    // letting a loosely-related 50k-star classic beat a fresh, exact-match small repo.
+    const gatedEngagement = engagementSignal * (0.25 + 0.75 * relevance);
+
     let score: number;
     if (options.sort === "recent") {
       score =
@@ -484,7 +677,7 @@ export function clusterAndRankArtifacts(
         relevance * 2.5 +
         crossSourceBonus * 1.1 +
         rankSignal * 1.0 +
-        engagementSignal * 0.35 +
+        gatedEngagement * 0.35 +
         directBonus;
     } else if (options.sort === "popular") {
       score =
@@ -495,12 +688,17 @@ export function clusterAndRankArtifacts(
         recencySignal * 0.5 +
         directBonus;
     } else {
-      const recencyWeight = options.preferFresh && relevance >= 0.35 ? 1.35 : 0.7;
+      const recencyWeight =
+        options.preferFresh && relevance >= 0.35
+          ? 1.45
+          : relevance >= 0.45
+            ? 1.15
+            : 0.5;
       score =
-        relevance * 3.4 +
-        rankSignal * 1.9 +
+        relevance * 3.6 +
+        rankSignal * 1.7 +
         crossSourceBonus * 1.45 +
-        engagementSignal * 0.75 +
+        gatedEngagement * 0.6 +
         recencySignal * recencyWeight +
         directBonus;
     }
@@ -518,5 +716,11 @@ export function clusterAndRankArtifacts(
   }
 
   clusters.sort((a, b) => b.score - a.score);
-  return diversifyClusters(clusters, { limit: options.limit, hasQuery });
+  return diversifyClusters(clusters, {
+    limit: options.limit,
+    hasQuery,
+    nowMs,
+    sort: options.sort,
+    reserveFreshSlots: options.reserveFreshSlots,
+  });
 }

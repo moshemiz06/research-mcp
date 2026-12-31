@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import type {
   AdapterStatus,
+  ArtifactLink,
   ClusteredResult,
   DomainCategory,
   InspectionResult,
+  KeyPersonSummary,
+  QueryIntent,
   RecencyWindow,
   ResearchArtifact,
   SearchQuery,
@@ -19,7 +22,12 @@ import {
   normalizeGithubRepo,
   recencyToCutoffDate,
 } from "../utils/identifiers.js";
-import { extractComparisonEntities, relaxLexicalQuery } from "../utils/query.js";
+import {
+  extractComparisonEntities,
+  extractExpansionTerms,
+  normalizeAltQueries,
+  relaxLexicalQuery,
+} from "../utils/query.js";
 import { fetchHnFrontPage } from "../sources/hackernews.js";
 import { fetchHfDailyPapers } from "../sources/huggingface.js";
 import {
@@ -29,11 +37,13 @@ import {
 } from "../sources/openalex.js";
 import { inferDomain, SourceRegistry } from "../sources/registry.js";
 import { inspectArtifact } from "./inspectors.js";
-import { clusterAndRankArtifacts } from "./linker.js";
+import { clusterAndRankArtifacts, extractKeyPeople } from "./linker.js";
 
 export interface ResearchSearchOutput {
   query: string;
+  altQueries?: string[];
   resolvedDomain: Exclude<DomainCategory, "auto">;
+  resolvedIntent?: Exclude<QueryIntent, "auto">;
   sourcesQueried: SourceId[];
   skippedUnconfigured: SourceId[];
   sourceStats: Array<{
@@ -45,6 +55,7 @@ export interface ResearchSearchOutput {
   }>;
   totalArtifacts: number;
   clusters: ClusteredResult[];
+  keyPeople?: KeyPersonSummary[];
   cacheHit?: boolean;
 }
 
@@ -59,9 +70,17 @@ export interface ResearchPulseOutput {
   cacheHit?: boolean;
 }
 
+export interface BriefTrailDiscoveries {
+  linkedArtifacts: ArtifactLink[];
+  recentCitingPapers: ResearchArtifact[];
+}
+
 export interface ResearchBriefOutput {
   query: string;
+  altQueries?: string[];
+  discoveredTerms?: string[];
   resolvedDomain: Exclude<DomainCategory, "auto">;
+  resolvedIntent?: Exclude<QueryIntent, "auto">;
   sourcesQueried: SourceId[];
   totalArtifacts: number;
   maxChars: number;
@@ -71,6 +90,8 @@ export interface ResearchBriefOutput {
     inspectError?: string;
   }>;
   additionalResults: ClusteredResult[];
+  keyPeople?: KeyPersonSummary[];
+  trailDiscoveries?: BriefTrailDiscoveries;
   warnings: string[];
   sourceStats?: ResearchSearchOutput["sourceStats"];
   cacheHit?: boolean;
@@ -140,6 +161,10 @@ function authCacheScope(): string {
     process.env.REDDIT_CLIENT_ID || "",
     process.env.OPENALEX_API_KEY || "",
     process.env.RESEARCH_MCP_X_PROVIDER || "",
+    process.env.RESEARCH_MCP_ENABLE_ARDIA || "",
+    process.env.RESEARCH_MCP_DISABLE_TWO_PASS || "",
+    process.env.RESEARCH_MCP_DISABLE_TRAIL_HOP || "",
+    process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS || "",
   ].join("|");
   return sig.replace(/\|/g, "") === ""
     ? "default"
@@ -186,7 +211,9 @@ export class ResearchEngine {
 
   async search(params: {
     query: string;
+    altQueries?: string[];
     domain?: DomainCategory;
+    intent?: QueryIntent;
     sources?: SourceId[];
     includeX?: boolean;
     noCache?: boolean;
@@ -198,15 +225,19 @@ export class ResearchEngine {
     filters?: SearchQuery["filters"];
   }): Promise<ResearchSearchOutput> {
     const domain = params.domain ?? "auto";
+    const intent = params.intent ?? "auto";
     const recency = params.recency ?? "any";
     const sort = params.sort ?? "relevance";
     const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
     const noCache = Boolean(params.noCache);
+    const altQueries = normalizeAltQueries(params.query, params.altQueries);
 
     const cacheKey = JSON.stringify({
       scope: authCacheScope(),
       q: params.query.trim().toLowerCase(),
+      alts: altQueries.map((a) => a.toLowerCase()),
       domain,
+      intent,
       sources: params.sources ? [...params.sources].sort() : null,
       includeX: Boolean(params.includeX),
       preferFresh: Boolean(params.preferFresh),
@@ -214,6 +245,7 @@ export class ResearchEngine {
       sort,
       limit,
       filters: params.filters ?? null,
+      freshSlots: process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1",
     });
 
     const loadSearch = async (): Promise<ResearchSearchOutput> => {
@@ -222,10 +254,11 @@ export class ResearchEngine {
         if (diskHit) return { ...diskHit, cacheHit: true };
       }
 
-      const { resolvedDomain, selected, skippedUnconfigured } =
+      const { resolvedDomain, resolvedIntent, selected, skippedUnconfigured } =
         await this.registry.selectAdapters({
-          query: params.query,
+          query: [params.query, ...altQueries].join(" "),
           domain,
+          intent,
           explicitSources: params.sources,
           includeX: params.includeX,
         });
@@ -239,7 +272,9 @@ export class ResearchEngine {
       const perSourceLimit = Math.min(Math.max(Math.ceil(limit * 0.7), 6), 15);
       const searchQuery: SearchQuery = {
         query: params.query.trim(),
+        altQueries: altQueries.length > 0 ? altQueries : undefined,
         domain: resolvedDomain,
+        intent: resolvedIntent,
         recency,
         sort,
         limit: perSourceLimit,
@@ -247,62 +282,110 @@ export class ResearchEngine {
         deadlineMs: adapterDeadlineMs,
         filters: params.filters,
       };
-      const settled = await Promise.allSettled(
-        selected.map((adapter) => runAdapterWithDeadline(adapter, searchQuery, adapterDeadlineMs)),
-      );
 
       const cutoff = recencyToCutoffDate(recency);
-      const allArtifacts: ResearchArtifact[] = [];
-      const sourceStats: ResearchSearchOutput["sourceStats"] = [];
-
-      for (let i = 0; i < selected.length; i++) {
-        const adapter = selected[i]!;
-        const outcome = settled[i]!;
-        if (outcome.status === "rejected") {
-          sourceStats.push({
-            source: adapter.id,
-            count: 0,
-            durationMs: 0,
-            warning: `${adapter.name} crashed unexpectedly: ${formatError(outcome.reason)}`,
-          });
-          continue;
-        }
-        const res = outcome.value;
-        // Enforce consistent recency cutoff across all adapters (e.g., npm, crates, S2, X)
-        const recencyFiltered = cutoff
-          ? res.artifacts.filter((a) => {
+      const filterByRecency = (items: ResearchArtifact[]) =>
+        cutoff
+          ? items.filter((a) => {
               const rawDate = a.updatedAt || a.publishedAt;
               if (!rawDate) return true;
               const ts = Date.parse(rawDate);
               return Number.isNaN(ts) || ts >= cutoff.getTime();
             })
-          : res.artifacts;
+          : items;
+
+      // Primary query across all selected adapters, plus parallel alternate-phrasing
+      // fan-out (skipping X for alts so we never open extra browser tabs / double paid Grok calls).
+      const altLimit = Math.max(4, Math.min(Math.ceil(perSourceLimit * 0.6), 8));
+      const [primarySettled, ...altSettledGroups] = await Promise.all([
+        Promise.allSettled(
+          selected.map((adapter) => runAdapterWithDeadline(adapter, searchQuery, adapterDeadlineMs)),
+        ),
+        ...altQueries.map((altQ) => {
+          const altAdapters = selected.filter((a) => a.id !== "x");
+          const altSearchQuery: SearchQuery = {
+            ...searchQuery,
+            query: altQ,
+            limit: altLimit,
+          };
+          return Promise.allSettled(
+            altAdapters.map((adapter) =>
+              runAdapterWithDeadline(adapter, altSearchQuery, adapterDeadlineMs).then((res) => ({
+                adapterId: adapter.id,
+                res,
+              })),
+            ),
+          );
+        }),
+      ]);
+
+      const allArtifacts: ResearchArtifact[] = [];
+      const sourceStats: ResearchSearchOutput["sourceStats"] = [];
+      const statBySource = new Map<SourceId, ResearchSearchOutput["sourceStats"][number]>();
+
+      for (let i = 0; i < selected.length; i++) {
+        const adapter = selected[i]!;
+        const outcome = primarySettled[i]!;
+        if (outcome.status === "rejected") {
+          const stat = {
+            source: adapter.id,
+            count: 0,
+            durationMs: 0,
+            warning: `${adapter.name} crashed unexpectedly: ${formatError(outcome.reason)}`,
+          };
+          sourceStats.push(stat);
+          statBySource.set(adapter.id, stat);
+          continue;
+        }
+        const res = outcome.value;
+        const recencyFiltered = filterByRecency(res.artifacts);
 
         allArtifacts.push(...recencyFiltered);
-        sourceStats.push({
+        const stat = {
           source: res.source,
           count: recencyFiltered.length,
           durationMs: res.durationMs,
           backend: res.backend,
           warning: res.warning,
-        });
+        };
+        sourceStats.push(stat);
+        statBySource.set(adapter.id, stat);
+      }
+
+      for (const altGroup of altSettledGroups) {
+        for (const outcome of altGroup) {
+          if (outcome.status !== "fulfilled") continue;
+          const { adapterId, res } = outcome.value;
+          const recencyFiltered = filterByRecency(res.artifacts);
+          allArtifacts.push(...recencyFiltered);
+          const existing = statBySource.get(adapterId);
+          if (existing) {
+            existing.count += recencyFiltered.length;
+            existing.durationMs = Math.max(existing.durationMs, res.durationMs);
+          }
+        }
       }
 
       const clusters = clusterAndRankArtifacts(allArtifacts, {
         query: params.query,
+        altQueries,
         sort,
         limit,
         preferFresh: params.preferFresh,
       });
+      const keyPeople = extractKeyPeople(clusters);
 
       const out: ResearchSearchOutput = {
         query: params.query.trim(),
+        ...(altQueries.length > 0 ? { altQueries } : {}),
         resolvedDomain,
+        resolvedIntent,
         sourcesQueried: selected.map((a) => a.id),
         skippedUnconfigured,
         sourceStats,
         totalArtifacts: allArtifacts.length,
         clusters,
+        ...(keyPeople.length > 0 ? { keyPeople } : {}),
       };
       // Persist to disk cache unless a large fraction of sources failed (e.g. offline/outage)
       const failedAdapters = sourceStats.filter((s) => s.warning && s.count === 0).length;
@@ -555,7 +638,9 @@ export class ResearchEngine {
    */
   async brief(params: {
     query: string;
+    altQueries?: string[];
     domain?: DomainCategory;
+    intent?: QueryIntent;
     sources?: SourceId[];
     includeX?: boolean;
     noCache?: boolean;
@@ -565,6 +650,8 @@ export class ResearchEngine {
     limit?: number;
     inspectTop?: number;
     maxChars?: number;
+    enableTwoPass?: boolean;
+    enableTrailHop?: boolean;
     filters?: SearchQuery["filters"];
   }): Promise<ResearchBriefOutput> {
     const limit = Math.min(Math.max(params.limit ?? 20, 3), 30);
@@ -572,10 +659,13 @@ export class ResearchEngine {
     const totalBudget = Math.min(Math.max(params.maxChars ?? 14_000, 1500), 30_000);
     // Reserve budget for header + categorized landscape map + deep dives
     const perInspectBudget = Math.max(400, Math.floor((totalBudget * 0.56) / inspectTop));
+    const altQueries = normalizeAltQueries(params.query, params.altQueries);
 
     let searchOut = await this.search({
       query: params.query,
+      altQueries,
       domain: params.domain,
+      intent: params.intent,
       sources: params.sources,
       includeX: params.includeX,
       noCache: params.noCache,
@@ -592,6 +682,7 @@ export class ResearchEngine {
         const broad = await this.search({
           query: relaxed,
           domain: params.domain ?? searchOut.resolvedDomain,
+          intent: params.intent,
           sources: params.sources,
           includeX: false,
           noCache: params.noCache,
@@ -616,6 +707,88 @@ export class ResearchEngine {
             totalArtifacts: searchOut.totalArtifacts + broad.totalArtifacts,
             clusters: merged.slice(0, limit),
           };
+        }
+      }
+    }
+
+    // Two-pass pseudo-relevance feedback ("learn the real buzzwords"):
+    // Inspect Round 1 top hits for recurring field jargon/OpenAlex topics not in the
+    // original query, then fire a tight Pass 2 against keyword-only platforms so GitHub,
+    // Hugging Face, HN, and Bluesky benefit from the newly discovered terminology.
+    const twoPassEnabled =
+      params.enableTwoPass !== false &&
+      process.env.RESEARCH_MCP_DISABLE_TWO_PASS !== "1" &&
+      !params.sources;
+    let discoveredTerms: string[] = [];
+
+    if (twoPassEnabled && searchOut.clusters.length >= 2) {
+      discoveredTerms = extractExpansionTerms(
+        params.query,
+        searchOut.clusters.map((c) => ({
+          title: c.primary.title,
+          tags: [...new Set([c.primary, ...c.corroborations].flatMap((m) => m.tags))],
+          source: c.primary.source,
+          relevance: c.relevance,
+        })),
+        { altQueries, maxTerms: 2 },
+      );
+
+      if (discoveredTerms.length > 0) {
+        const keywordOnlySources: SourceId[] = (
+          ["github", "huggingface", "hackernews", "bluesky"] as SourceId[]
+        ).filter((id) => searchOut.sourcesQueried.includes(id));
+
+        if (keywordOnlySources.length > 0) {
+          const pass2 = await this.search({
+            query: discoveredTerms[0]!,
+            altQueries: discoveredTerms.slice(1),
+            domain: searchOut.resolvedDomain,
+            sources: keywordOnlySources,
+            includeX: false,
+            noCache: params.noCache,
+            adapterDeadlineMs: 2_500,
+            recency: params.recency,
+            sort: params.sort,
+            limit: Math.min(10, limit),
+            filters: params.filters,
+          }).catch(() => undefined);
+
+          if (pass2 && pass2.clusters.length > 0) {
+            const seenClusterIds = new Set(searchOut.clusters.map((c) => c.primary.id));
+            const seenKeys = new Set(searchOut.clusters.flatMap((c) => c.canonicalKeys));
+            const added: ClusteredResult[] = [];
+            for (const c of pass2.clusters) {
+              if (seenClusterIds.has(c.primary.id)) continue;
+              if (c.canonicalKeys.some((k) => seenKeys.has(k))) continue;
+              seenClusterIds.add(c.primary.id);
+              for (const k of c.canonicalKeys) seenKeys.add(k);
+              added.push(c);
+              if (added.length >= 4) break;
+            }
+            if (added.length > 0) {
+              // Ensure Pass-2 discoveries survive even when Round 1 already filled `limit`:
+              // keep the top Round-1 anchors and any reserved fresh gems, replacing only the
+              // lowest-ranked non-fresh tail slots with Pass-2 discoveries.
+              const base = [...searchOut.clusters];
+              const maxKeep = Math.max(inspectTop, limit - added.length);
+              const trimmedBase: ClusteredResult[] = [];
+              const deferredTail: ClusteredResult[] = [];
+              for (let idx = 0; idx < base.length; idx++) {
+                const item = base[idx]!;
+                if (idx < inspectTop || item.isFreshGem || trimmedBase.length < maxKeep) {
+                  trimmedBase.push(item);
+                } else {
+                  deferredTail.push(item);
+                }
+              }
+              const mergedClusters = [...trimmedBase, ...added, ...deferredTail].slice(0, limit);
+              searchOut = {
+                ...searchOut,
+                totalArtifacts: searchOut.totalArtifacts + pass2.totalArtifacts,
+                clusters: mergedClusters,
+              };
+            }
+          }
         }
       }
     }
@@ -738,14 +911,106 @@ export class ResearchEngine {
       }),
     );
 
+    // 1-step trail following (linked repos/HF assets + newest citing papers for the #1 paper)
+    const trailHopEnabled =
+      params.enableTrailHop !== false && process.env.RESEARCH_MCP_DISABLE_TRAIL_HOP !== "1";
+    let trailDiscoveries: BriefTrailDiscoveries | undefined;
+
+    if (trailHopEnabled && deepDives.length > 0) {
+      const existingKeys = new Set<string>(
+        [...inspectCandidates, ...additionalResults].flatMap((c) => c.canonicalKeys),
+      );
+      const existingUrls = new Set<string>(
+        [...inspectCandidates, ...additionalResults].map((c) => c.primary.url.toLowerCase()),
+      );
+
+      // 1. Collect novel GitHub repos & HF models/datasets discovered inside top inspections
+      const linkedArtifacts: ArtifactLink[] = [];
+      const seenTrailUrls = new Set<string>();
+      for (const dive of deepDives) {
+        for (const link of dive.inspection?.links ?? []) {
+          if (link.type !== "github" && link.type !== "huggingface") continue;
+          const lowerUrl = link.url.toLowerCase();
+          if (existingUrls.has(lowerUrl) || seenTrailUrls.has(lowerUrl)) continue;
+          if (link.canonicalKey && existingKeys.has(link.canonicalKey)) continue;
+          seenTrailUrls.add(lowerUrl);
+          linkedArtifacts.push({
+            ...link,
+            label: link.label || (link.type === "github" ? "Linked GitHub repo" : "Linked HF asset"),
+          });
+          if (linkedArtifacts.length >= 4) break;
+        }
+        if (linkedArtifacts.length >= 4) break;
+      }
+
+      // 2. Forward citation hop: fetch up to 3 newest citing papers for the #1 paper via OpenAlex
+      let recentCitingPapers: ResearchArtifact[] = [];
+      const topPaperDive = deepDives.find((d) => d.cluster.primary.kind === "paper");
+      if (topPaperDive) {
+        const paperKeys = [
+          ...topPaperDive.cluster.canonicalKeys,
+          ...(topPaperDive.inspection?.canonicalKeys ?? []),
+        ];
+        const arxivKey = paperKeys.find((k) => k.startsWith("arxiv:"));
+        const doiKey = paperKeys.find((k) => k.startsWith("doi:"));
+        const lookupDoi = doiKey
+          ? doiKey.slice(4)
+          : arxivKey
+            ? `10.48550/arxiv.${arxivKey.slice(6)}`
+            : undefined;
+
+        if (lookupDoi) {
+          try {
+            const p = openAlexParams();
+            const work = await fetchJson<OpenAlexWork>(
+              `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(lookupDoi)}?${p.toString()}`,
+              { timeoutMs: 2_000 },
+            );
+            const openAlexShortId = work.id?.replace(/^https?:\/\/openalex\.org\//i, "");
+            if (openAlexShortId) {
+              const citeParams = openAlexParams();
+              citeParams.set("filter", `cites:${openAlexShortId}`);
+              citeParams.set("sort", "publication_date:desc");
+              citeParams.set("per-page", "4");
+              const citingData = await fetchJson<{ results?: OpenAlexWork[] }>(
+                `https://api.openalex.org/works?${citeParams.toString()}`,
+                { timeoutMs: 2_200 },
+              );
+              recentCitingPapers = (citingData.results ?? [])
+                .map((w, i) => normalizeOpenAlexWork(w, i))
+                .filter(
+                  (art) =>
+                    !existingUrls.has(art.url.toLowerCase()) &&
+                    !art.canonicalKeys.some((k) => existingKeys.has(k)),
+                )
+                .slice(0, 3);
+            }
+          } catch {
+            // Trail hop is strictly best-effort and must never fail brief()
+          }
+        }
+      }
+
+      if (linkedArtifacts.length > 0 || recentCitingPapers.length > 0) {
+        trailDiscoveries = { linkedArtifacts, recentCitingPapers };
+      }
+    }
+
+    const keyPeople = extractKeyPeople([...inspectCandidates, ...additionalResults]);
+
     return {
       query: searchOut.query,
+      ...(altQueries.length > 0 ? { altQueries } : {}),
+      ...(discoveredTerms.length > 0 ? { discoveredTerms } : {}),
       resolvedDomain: searchOut.resolvedDomain,
+      resolvedIntent: searchOut.resolvedIntent,
       sourcesQueried: searchOut.sourcesQueried,
       totalArtifacts: searchOut.totalArtifacts,
       maxChars: totalBudget,
       deepDives,
       additionalResults,
+      ...(keyPeople.length > 0 ? { keyPeople } : {}),
+      ...(trailDiscoveries ? { trailDiscoveries } : {}),
       warnings,
       sourceStats: searchOut.sourceStats,
       cacheHit: searchOut.cacheHit,
