@@ -63,30 +63,61 @@ export class ExaAdapter implements SourceAdapter {
     }
 
     try {
-      const body: Record<string, unknown> = {
-        query: query.query.trim(),
-        numResults: Math.min(Math.max(query.limit, 1), 15),
-        type: "auto",
-        contents: {
-          highlights: { numSentences: 3 },
-        },
-      };
       const cutoff = recencyToCutoffDate(query.recency);
-      if (cutoff) {
-        body.startPublishedDate = cutoff.toISOString();
+      const runExaCall = async (includeDomains?: string[], numResults = 10) => {
+        const body: Record<string, unknown> = {
+          query: query.query.trim(),
+          numResults: Math.min(Math.max(numResults, 1), 15),
+          type: "auto",
+          contents: {
+            highlights: { numSentences: 3 },
+          },
+        };
+        if (cutoff) {
+          body.startPublishedDate = cutoff.toISOString();
+        }
+        if (includeDomains && includeDomains.length > 0) {
+          body.includeDomains = includeDomains;
+        }
+
+        const data = await fetchJson<ExaSearchResponse>("https://api.exa.ai/search", {
+          method: "POST",
+          headers: {
+            "x-api-key": apiKey,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+          timeoutMs: query.deadlineMs ? Math.min(12_000, query.deadlineMs) : 12_000,
+        });
+        return data.results ?? [];
+      };
+
+      const explicitDomains = query.filters?.includeDomains;
+      const runSiteBridge =
+        !explicitDomains &&
+        (query.deadlineMs === undefined || query.deadlineMs >= 4_500);
+
+      // When EXA_API_KEY is configured, pair general semantic web search with a targeted
+      // primary-platform semantic bridge over GitHub, Hugging Face, and HN so keyword-only
+      // platforms also gain semantic recall.
+      const [webResults, platformResults] = runSiteBridge
+        ? await Promise.all([
+            runExaCall(undefined, Math.min(query.limit, 10)),
+            runExaCall(["github.com", "huggingface.co", "news.ycombinator.com"], 6).catch(
+              () => [] as NonNullable<ExaSearchResponse["results"]>,
+            ),
+          ])
+        : [await runExaCall(explicitDomains, query.limit), [] as NonNullable<ExaSearchResponse["results"]>];
+
+      const seenUrls = new Set<string>();
+      const mergedItems: NonNullable<ExaSearchResponse["results"]> = [];
+      for (const item of [...webResults, ...platformResults]) {
+        if (!item.url || seenUrls.has(item.url)) continue;
+        seenUrls.add(item.url);
+        mergedItems.push(item);
       }
 
-      const data = await fetchJson<ExaSearchResponse>("https://api.exa.ai/search", {
-        method: "POST",
-        headers: {
-          "x-api-key": apiKey,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-        timeoutMs: 12_000,
-      });
-
-      const artifacts: ResearchArtifact[] = (data.results ?? []).map((item, idx) => {
+      const artifacts: ResearchArtifact[] = mergedItems.map((item, idx) => {
         const classified = classifyUrl(item.url);
         const canonicalKeys = new Set<string>(classified.canonicalKeys);
         const links: ArtifactLink[] = [classified.link];
@@ -96,9 +127,18 @@ export class ExaAdapter implements SourceAdapter {
         links.push(...extracted.links);
         for (const k of extracted.canonicalKeys) canonicalKeys.add(k);
 
+        const inferredKind =
+          classified.link.type === "github"
+            ? "repo"
+            : classified.link.type === "arxiv"
+              ? "paper"
+              : classified.link.type === "discussion"
+                ? "discussion"
+                : "webpage";
+
         return {
           id: `exa:${item.id || item.url}`,
-          kind: "webpage",
+          kind: inferredKind,
           source: "exa",
           title: item.title || item.url,
           url: item.url,
@@ -106,7 +146,7 @@ export class ExaAdapter implements SourceAdapter {
           authors: item.author ? [item.author] : [],
           publishedAt: item.publishedDate,
           metrics: {},
-          tags: ["web"],
+          tags: ["web", "semantic"],
           links: dedupeLinks(links),
           canonicalKeys: [...canonicalKeys],
           sourceRank: idx,

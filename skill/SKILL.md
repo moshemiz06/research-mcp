@@ -33,8 +33,8 @@ Choose the right gear for the question before calling any tool:
 
 ```sh
 research pulse "<query>" [--domain auto|ai|science|math|software|general] [--recency week|month|any] [--limit 8]
-research brief "<query>" [--domain ...] [--limit 20] [--inspect-top 3] [--max-chars 14000] [--with-x]
-research search "<query>" [--domain ...] [--recency week|month|year|any] [--sort relevance|recent|popular] [--limit 12] [--with-x] [--sources a,b] [--json]
+research brief "<query>" [--alt "<synonym>" ...] [--domain ...] [--intent auto|release_bug|benchmark_eval|paper_deep|community_consensus] [--limit 20] [--inspect-top 3] [--max-chars 14000] [--with-x]
+research search "<query>" [--alt "<synonym>" ...] [--domain ...] [--recency week|month|year|any] [--sort relevance|recent|popular] [--limit 12] [--with-x] [--sources a,b] [--json]
 research inspect <id-or-url> [id2 ...] [--path dir/or/file] [--grep pattern] [--full] [--max-chars 8000] [--no-cache]
 research related <id-or-url> [--limit 8]
 research trending [topic] [--limit 12]

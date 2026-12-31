@@ -713,3 +713,216 @@ export function relaxLexicalQuery(query: string): string | undefined {
   const relaxed = selected.join(" ");
   return relaxed.toLowerCase() === lexical.toLowerCase() ? undefined : relaxed;
 }
+
+/**
+ * Deduplicates and trims optional alternate query phrasings (max 3), removing
+ * duplicates of the primary query.
+ */
+export function normalizeAltQueries(primary: string, rawAlts?: string[]): string[] {
+  if (!rawAlts || rawAlts.length === 0) return [];
+  const seen = new Set<string>([primary.trim().toLowerCase()]);
+  const out: string[] = [];
+  for (const raw of rawAlts) {
+    const cleaned = raw.trim().replace(/\s+/g, " ");
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+const GENERIC_EXPANSION_TERMS = new Set([
+  "artificial intelligence",
+  "machine learning",
+  "deep learning",
+  "computer science",
+  "natural language processing",
+  "large language models",
+  "large language model",
+  "language models",
+  "language model",
+  "neural networks",
+  "open source",
+  "open-source",
+  "hf-collection",
+  "github",
+  "arxiv",
+  "huggingface",
+  "research",
+  "paper",
+  "papers",
+  "model",
+  "models",
+  "dataset",
+  "datasets",
+  "benchmark",
+  "benchmarks",
+  "evaluation",
+  "blog",
+  "web",
+  "video",
+  "python",
+  "typescript",
+  "javascript",
+  "rust",
+  "software",
+  "systems",
+  "engineering",
+  "science",
+  "math",
+  "mathematics",
+  "ai",
+  "ml",
+  "nlp",
+  "llm",
+  "llms",
+  "agents",
+  "agent",
+  "survey",
+  "review",
+  "preprint",
+  "arxiv paper",
+  "reinforcement learning",
+]);
+
+/**
+ * Pseudo-relevance feedback (Pass 2 buzzword extraction): inspects the top Round-1
+ * hits (titles, tags, OpenAlex topics, HF ai_keywords) and returns 1-2 distinctive
+ * multi-word phrases or domain terms that recur across hits (or come from strong
+ * structured topic tags) and are NOT already present in the primary/alt queries.
+ */
+export function extractExpansionTerms(
+  primaryQuery: string,
+  candidates: Array<{
+    title: string;
+    tags: string[];
+    source: string;
+    relevance: number;
+  }>,
+  options: { altQueries?: string[]; maxTerms?: number } = {},
+): string[] {
+  const maxTerms = options.maxTerms ?? 2;
+  const knownTokens = new Set<string>();
+  for (const q of [primaryQuery, ...(options.altQueries ?? [])]) {
+    for (const tok of tokenizeStemmed(q)) knownTokens.add(tok);
+  }
+
+  const phraseStats = new Map<
+    string,
+    { label: string; docCount: number; tagBoost: number; relevanceSum: number }
+  >();
+
+  const recordCandidate = (rawPhrase: string, weight: number, rel: number, seenInDoc: Set<string>) => {
+    const cleaned = rawPhrase
+      .replace(/^["'`([{]+|["'`)\]}]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length < 4 || cleaned.length > 48) return;
+    if (/^(?:https?:|arxiv:|doi:|github:|hf:|region:|license:|base_model:)/i.test(cleaned)) return;
+    if (/^\d+(?:\.\d+)*$/.test(cleaned)) return;
+
+    const lower = cleaned.toLowerCase();
+    if (GENERIC_EXPANSION_TERMS.has(lower)) return;
+
+    const words = lower
+      .split(/[^a-z0-9-]+/)
+      .filter((w) => w.length >= 2 && !STOPWORDS.has(w));
+    if (words.length === 0 || words.length > 4) return;
+
+    // Must introduce at least one genuinely new stem not already in the user's queries
+    const stems = words.map(stemToken);
+    const novelStems = stems.filter((s) => s.length >= 3 && !knownTokens.has(s));
+    if (novelStems.length === 0) return;
+
+    // Single-word expansions must be distinctive (acronym/hyphenated/longer technical term), not generic words
+    if (words.length === 1) {
+      const single = cleaned;
+      const isDistinctiveSingle =
+        /[A-Z]{2,}/.test(single) ||
+        /[a-z][A-Z]/.test(single) ||
+        /-/.test(single) ||
+        single.length >= 9;
+      if (!isDistinctiveSingle) return;
+    }
+
+    const key = stems.join(" ");
+    if (seenInDoc.has(key)) return;
+    seenInDoc.add(key);
+
+    const existing = phraseStats.get(key);
+    if (existing) {
+      existing.docCount += 1;
+      existing.tagBoost += weight;
+      existing.relevanceSum += rel;
+      // Prefer the cleaner capitalized display label if shorter/more canonical
+      if (cleaned.length < existing.label.length) existing.label = cleaned;
+    } else {
+      phraseStats.set(key, {
+        label: cleaned,
+        docCount: 1,
+        tagBoost: weight,
+        relevanceSum: rel,
+      });
+    }
+  };
+
+  const top = candidates.slice(0, 8);
+  for (const item of top) {
+    if (item.relevance < 0.25) continue;
+    const seenInDoc = new Set<string>();
+
+    // 1. Structured tags / OpenAlex topics / HF ai_keywords (highest signal for real field jargon)
+    const isConceptSource = item.source === "openalex" || item.source === "huggingface" || item.source === "semanticscholar";
+    for (const tag of item.tags) {
+      recordCandidate(tag, isConceptSource ? 1.5 : 1.0, item.relevance, seenInDoc);
+    }
+
+    // 2. Named method/framework prefixes before ":" in paper titles (e.g. "Pluralistic Alignment: ...")
+    const colonIdx = item.title.indexOf(":");
+    if (colonIdx >= 4 && colonIdx <= 40) {
+      const prefix = item.title.slice(0, colonIdx).trim();
+      if (!/^(?:show hn|ask hn|launch hn|dataset|space|collection)$/i.test(prefix)) {
+        recordCandidate(prefix, 0.9, item.relevance, seenInDoc);
+      }
+    }
+
+    // 3. Recurring title bigrams (2-word technical noun phrases)
+    const titleWords = item.title
+      .replace(/[^A-Za-z0-9\s-]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOPWORDS.has(w.toLowerCase()));
+    for (let i = 0; i < titleWords.length - 1; i++) {
+      const pair = `${titleWords[i]} ${titleWords[i + 1]}`;
+      recordCandidate(pair, 0.6, item.relevance, seenInDoc);
+    }
+  }
+
+  const ranked = [...phraseStats.values()]
+    // Require either recurrence across >= 2 documents OR a strong multi-word structured concept tag from OpenAlex/HF
+    .filter(
+      (s) =>
+        s.docCount >= 2 ||
+        (s.tagBoost >= 1.5 && s.label.includes(" ") && s.relevanceSum >= 0.45),
+    )
+    .map((s) => ({
+      label: s.label,
+      score: s.docCount * 2.2 + s.tagBoost * 1.1 + s.relevanceSum,
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  const selected: string[] = [];
+  const usedStems = new Set<string>();
+  for (const item of ranked) {
+    const stems = [...tokenizeStemmed(item.label)].filter((t) => !knownTokens.has(t));
+    // Avoid picking two near-duplicate expansions sharing the same novel stems
+    if (stems.length > 0 && stems.every((s) => usedStems.has(s))) continue;
+    selected.push(item.label);
+    for (const s of stems) usedStems.add(s);
+    if (selected.length >= maxTerms) break;
+  }
+
+  return selected;
+}

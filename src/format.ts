@@ -97,9 +97,16 @@ function formatCluster(cluster: ClusteredResult, index: number): string {
 export function formatSearchOutput(output: ResearchSearchOutput): string {
   const lines: string[] = [];
   lines.push(`# Research Results: "${output.query}"`);
+  const intentLabel =
+    output.resolvedIntent && output.resolvedIntent !== "exploratory"
+      ? ` | Intent: **${output.resolvedIntent}**`
+      : "";
   lines.push(
-    `Domain: **${output.resolvedDomain}** | Returned **${output.clusters.length}** clustered results (from ${output.totalArtifacts} raw artifacts across ${output.sourcesQueried.join(", ")})`,
+    `Domain: **${output.resolvedDomain}**${intentLabel} | Returned **${output.clusters.length}** clustered results (from ${output.totalArtifacts} raw artifacts across ${output.sourcesQueried.join(", ")})`,
   );
+  if (output.altQueries && output.altQueries.length > 0) {
+    lines.push(`Alternate phrasings: ${output.altQueries.map((q) => `"${q}"`).join(", ")}`);
+  }
 
   const statsLine = output.sourceStats
     .map((s) => `${s.source}: ${s.count}${s.backend ? ` [${s.backend}]` : ""} (${s.durationMs}ms)`)
@@ -123,6 +130,13 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
   if (output.clusters.length === 0) {
     lines.push("\nNo matching artifacts found. Try broadening the query or recency window.");
     return lines.join("\n");
+  }
+
+  if (output.keyPeople && output.keyPeople.length > 0) {
+    const peopleText = output.keyPeople
+      .map((p) => `${p.name} (${p.count} hits across ${p.sources.join("+")})`)
+      .join(" · ");
+    lines.push(`Key people / orgs: ${peopleText}`);
   }
 
   lines.push("");
@@ -344,10 +358,28 @@ const LANDSCAPE_BUCKET_ORDER = [
 export function formatBriefOutput(brief: ResearchBriefOutput): string {
   const budget = brief.maxChars || 14_000;
   const allClusters = [...brief.deepDives.map((d) => d.cluster), ...brief.additionalResults];
+  const intentLabel =
+    brief.resolvedIntent && brief.resolvedIntent !== "exploratory"
+      ? ` | Intent: **${brief.resolvedIntent}**`
+      : "";
   const headerLines: string[] = [
     `# Research Landscape & Brief: "${brief.query}"`,
-    `Domain: **${brief.resolvedDomain}** | Scanned **${brief.totalArtifacts}** artifacts across ${brief.sourcesQueried.join(", ")} | Mapped **${allClusters.length}** items · Deep-inspected **${brief.deepDives.length}**`,
+    `Domain: **${brief.resolvedDomain}**${intentLabel} | Scanned **${brief.totalArtifacts}** artifacts across ${brief.sourcesQueried.join(", ")} | Mapped **${allClusters.length}** items · Deep-inspected **${brief.deepDives.length}**`,
   ];
+  if (brief.altQueries && brief.altQueries.length > 0) {
+    headerLines.push(`Alternate phrasings: ${brief.altQueries.map((q) => `"${q}"`).join(", ")}`);
+  }
+  if (brief.discoveredTerms && brief.discoveredTerms.length > 0) {
+    headerLines.push(
+      `Pass-2 discovered terms: ${brief.discoveredTerms.map((t) => `"${t}"`).join(", ")}`,
+    );
+  }
+  if (brief.keyPeople && brief.keyPeople.length > 0) {
+    const peopleLine = brief.keyPeople
+      .map((p) => `**${p.name}** (${p.count} items · ${p.sources.join("+")})`)
+      .join(" · ");
+    headerLines.push(`Key recurring people / orgs: ${peopleLine}`);
+  }
 
   if (brief.warnings.length > 0) {
     headerLines.push("\n**Source notes:**");
@@ -371,10 +403,11 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     const formatEntry = (c: ClusteredResult): string => {
       const m = formatMetrics(mergeMetrics(c));
       const date = formatPublishedAndUpdated(c.primary.publishedAt, c.primary.updatedAt);
+      const freshTag = c.isFreshGem ? " `[fresh]`" : "";
       const star = deepDiveIds.has(c.primary.id) ? " *(deep-dived below)*" : "";
       const meta = [c.sources.join("+"), date, m || null].filter(Boolean).join(" · ");
       const blurb = c.primary.summary.replace(/\s+/g, " ").trim().slice(0, 130);
-      return `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`;
+      return `- **${c.primary.title}** (\`${c.primary.id}\`, ${meta})${freshTag}${star} — ${c.primary.url}${blurb ? `\n  ${blurb}` : ""}`;
     };
 
     // Round-robin allocate entries across populated categories so every category gets visible slots
@@ -470,9 +503,30 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     deepDiveBlocks.push(`${diveLines.join("\n")}\n`);
   }
 
+  let trailText = "";
+  if (
+    brief.trailDiscoveries &&
+    (brief.trailDiscoveries.linkedArtifacts.length > 0 ||
+      brief.trailDiscoveries.recentCitingPapers.length > 0)
+  ) {
+    const trailLines: string[] = ["\n## 1-Hop Trail Discoveries (Linked Code & Newest Citing Work)"];
+    for (const l of brief.trailDiscoveries.linkedArtifacts) {
+      trailLines.push(`- [${l.label || l.type}] ${l.url}`);
+    }
+    for (const paper of brief.trailDiscoveries.recentCitingPapers) {
+      const date = formatDate(paper.publishedAt);
+      const cites =
+        paper.metrics.citations !== undefined ? ` · ${paper.metrics.citations} citations` : "";
+      trailLines.push(
+        `- [citing paper${date ? `, ${date}` : ""}${cites}] **${paper.title}** (\`${paper.id}\`) — ${paper.url}`,
+      );
+    }
+    trailText = trailLines.join("\n");
+  }
+
   let output = landscapeText
-    ? `${headerText}\n${landscapeText}\n${deepDiveBlocks.join("\n")}`
-    : `${headerText}\n${deepDiveBlocks.join("\n")}`;
+    ? `${headerText}\n${landscapeText}${trailText ? `\n${trailText}` : ""}\n${deepDiveBlocks.join("\n")}`
+    : `${headerText}${trailText ? `\n${trailText}` : ""}\n${deepDiveBlocks.join("\n")}`;
 
   if (output.length > budget) {
     output = `${output.slice(0, Math.max(0, budget - 1)).trimEnd()}…`;

@@ -35,6 +35,14 @@ const SOURCE_IDS = [
 ] as const;
 
 const DOMAINS = ["auto", "ai", "science", "math", "software", "general"] as const;
+const INTENTS = [
+  "auto",
+  "exploratory",
+  "release_bug",
+  "benchmark_eval",
+  "paper_deep",
+  "community_consensus",
+] as const;
 const RECENCY = ["day", "week", "month", "year", "any"] as const;
 const SORT_MODES = ["relevance", "recent", "popular"] as const;
 
@@ -104,7 +112,18 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         "Slow-mode compound research dossier: maps ~20 results grouped by category (Papers, Open-Source Code, Models & Datasets, Blogs, Talks/Community) so you see the full field, then auto-inspects the top 3-4 flagship artifacts in parallel within a token budget.",
       inputSchema: {
         query: z.string().min(1).describe("Topic, technique, benchmark, or problem to research."),
+        altQueries: z
+          .array(z.string().min(1))
+          .max(3)
+          .optional()
+          .describe(
+            "Recommended for conceptual topics: 1-3 alternate phrasings or domain synonyms (e.g., ['pluralistic alignment', 'personalized RLHF']) run in parallel for wider recall.",
+          ),
         domain: z.enum(DOMAINS).default("auto").describe("Domain hint (default: auto)."),
+        intent: z
+          .enum(INTENTS)
+          .default("auto")
+          .describe("Optional task intent routing hint (auto detects release/bug, benchmark/eval, paper deep-dive, or community consensus)."),
         sources: z.array(z.enum(SOURCE_IDS)).optional().describe("Optional explicit source IDs."),
         includeX: z.boolean().default(false).describe("Also query X/Twitter if available."),
         recency: z.enum(RECENCY).default("any").describe("Recency window."),
@@ -121,7 +140,9 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       const started = Date.now();
       const result = await engine.brief({
         query: args.query,
+        altQueries: args.altQueries,
         domain: args.domain,
+        intent: args.intent,
         sources: args.sources,
         includeX: args.includeX,
         recency: args.recency,
@@ -170,10 +191,21 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         "Fan out a research query across GitHub, Hugging Face (papers, models, datasets, Spaces), arXiv, OpenAlex, Hacker News, Bluesky, npm/crates.io, and configured X/Exa backends. Deduplicates and cross-links papers, repos, models, and discussions into ranked clusters.",
       inputSchema: {
         query: z.string().min(1).describe("Topic, technique, benchmark, or problem to research."),
+        altQueries: z
+          .array(z.string().min(1))
+          .max(3)
+          .optional()
+          .describe(
+            "Optional 1-3 alternate phrasings or domain synonyms searched in parallel to avoid keyword blind spots.",
+          ),
         domain: z
           .enum(DOMAINS)
           .default("auto")
           .describe("Domain hint for automatic source selection (default: auto)."),
+        intent: z
+          .enum(INTENTS)
+          .default("auto")
+          .describe("Optional task intent routing hint (default: auto)."),
         sources: z
           .array(z.enum(SOURCE_IDS))
           .optional()
@@ -215,7 +247,9 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       const started = Date.now();
       const result = await engine.search({
         query: args.query,
+        altQueries: args.altQueries,
         domain: args.domain,
+        intent: args.intent,
         sources: args.sources,
         includeX: args.includeX,
         recency: args.recency,
