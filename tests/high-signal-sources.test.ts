@@ -32,10 +32,11 @@ describe("PR 2: High-Signal Missing Sources", () => {
   });
 
   it("extracts explicit GitHub owner/repo slugs cleanly while ignoring non-repo slashes", () => {
-    expect(extractExplicitRepos("check duckdb/duckdb and vllm-project/vllm CI/CD v1/v2")).toEqual([
-      "duckdb/duckdb",
-      "vllm-project/vllm",
-    ]);
+    expect(
+      extractExplicitRepos(
+        "check duckdb/duckdb and vllm-project/vllm CI/CD js/ts cjs/umd cjs/esm read/write v1/v2 10/20",
+      ),
+    ).toEqual(["duckdb/duckdb", "vllm-project/vllm"]);
   });
 
   it("parses llms.txt markdown link indexes with section headings and matches vendor aliases", () => {

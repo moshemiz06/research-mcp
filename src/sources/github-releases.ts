@@ -52,15 +52,73 @@ interface GithubGraphQLDiscussionsResponse {
   };
 }
 
+const NON_REPO_SLASH_PAIRS = new Set([
+  "js/ts",
+  "ts/js",
+  "cjs/umd",
+  "umd/cjs",
+  "cjs/esm",
+  "esm/cjs",
+  "esm/umd",
+  "umd/esm",
+  "http/https",
+  "https/http",
+  "get/post",
+  "post/get",
+  "read/write",
+  "write/read",
+  "input/output",
+  "in/out",
+  "i/o",
+  "cpu/gpu",
+  "gpu/cpu",
+  "win/mac",
+  "mac/linux",
+  "ios/android",
+  "android/ios",
+  "true/false",
+  "yes/no",
+  "and/or",
+  "on/off",
+  "pass/fail",
+  "ci/cd",
+  "ui/ux",
+  "ux/ui",
+  "a/b",
+  "b/a",
+  "ml/ai",
+  "ai/ml",
+  "web/mobile",
+  "client/server",
+  "sync/async",
+  "async/sync",
+  "dev/prod",
+  "prod/dev",
+  "src/dist",
+  "docs/tests",
+  "json/yaml",
+  "yaml/json",
+  "utf8/utf16",
+]);
+
 /**
- * Extracts explicit `owner/repo` slugs mentioned directly in a query.
+ * Extracts explicit `owner/repo` slugs mentioned directly in a query while rejecting
+ * common prose/format slash pairs (e.g. `js/ts`, `cjs/umd`, `read/write`, `v1/v2`).
  */
 export function extractExplicitRepos(query: string): string[] {
   const matches = query.match(/\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\b/g) ?? [];
   const out: string[] = [];
   const seen = new Set<string>();
   for (const m of matches) {
-    if (/^(?:https?|v\d+|ci\/cd|io\/|ui\/ux|a\/b)/i.test(m)) continue;
+    const lower = m.toLowerCase();
+    if (NON_REPO_SLASH_PAIRS.has(lower)) continue;
+    if (/^(?:https?|v\d+|\d+)\//i.test(lower)) continue;
+    const [owner, repo] = lower.split("/");
+    if (!owner || !repo) continue;
+    // Reject pairs where both sides are tiny 1-2 char abbreviations or pure digits
+    if ((owner.length <= 2 && repo.length <= 2) || /^\d+$/.test(owner) || /^\d+$/.test(repo)) {
+      continue;
+    }
     const slug = normalizeGithubRepo(m);
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
