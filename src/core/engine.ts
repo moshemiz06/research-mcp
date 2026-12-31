@@ -38,6 +38,7 @@ import {
 import { inferDomain, SourceRegistry } from "../sources/registry.js";
 import { inspectArtifact } from "./inspectors.js";
 import { clusterAndRankArtifacts, extractKeyPeople } from "./linker.js";
+import { isLocalRerankEnabled, rerankClusters } from "./rerank.js";
 
 export interface ResearchSearchOutput {
   query: string;
@@ -56,6 +57,7 @@ export interface ResearchSearchOutput {
   totalArtifacts: number;
   clusters: ClusteredResult[];
   keyPeople?: KeyPersonSummary[];
+  rerankedBy?: string;
   cacheHit?: boolean;
 }
 
@@ -92,6 +94,7 @@ export interface ResearchBriefOutput {
   additionalResults: ClusteredResult[];
   keyPeople?: KeyPersonSummary[];
   trailDiscoveries?: BriefTrailDiscoveries;
+  rerankedBy?: string;
   warnings: string[];
   sourceStats?: ResearchSearchOutput["sourceStats"];
   cacheHit?: boolean;
@@ -222,6 +225,7 @@ export class ResearchEngine {
     recency?: RecencyWindow;
     sort?: SortMode;
     limit?: number;
+    rerank?: boolean;
     filters?: SearchQuery["filters"];
   }): Promise<ResearchSearchOutput> {
     const domain = params.domain ?? "auto";
@@ -230,6 +234,7 @@ export class ResearchEngine {
     const sort = params.sort ?? "relevance";
     const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
     const noCache = Boolean(params.noCache);
+    const rerank = isLocalRerankEnabled(params.rerank);
     const altQueries = normalizeAltQueries(params.query, params.altQueries);
 
     const cacheKey = JSON.stringify({
@@ -244,6 +249,8 @@ export class ResearchEngine {
       recency,
       sort,
       limit,
+      rerank,
+      rerankModel: rerank ? process.env.RESEARCH_MCP_RERANK_MODEL ?? "default" : null,
       filters: params.filters ?? null,
       freshSlots: process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1",
     });
@@ -366,13 +373,30 @@ export class ResearchEngine {
         }
       }
 
-      const clusters = clusterAndRankArtifacts(allArtifacts, {
+      let clusters = clusterAndRankArtifacts(allArtifacts, {
         query: params.query,
         altQueries,
         sort,
-        limit,
+        limit: rerank ? Math.min(25, Math.max(limit + 8, limit)) : limit,
         preferFresh: params.preferFresh,
       });
+
+      let rerankedBy: string | undefined;
+      if (rerank && clusters.length > 1) {
+        const rr = await rerankClusters(params.query, clusters);
+        clusters = rr.clusters.slice(0, limit);
+        if (rr.applied && rr.modelId) {
+          rerankedBy = rr.modelId;
+        } else if (rr.warning) {
+          sourceStats.push({
+            source: "huggingface",
+            count: 0,
+            durationMs: rr.durationMs,
+            warning: rr.warning,
+          });
+        }
+      }
+
       const keyPeople = extractKeyPeople(clusters);
 
       const out: ResearchSearchOutput = {
@@ -386,6 +410,7 @@ export class ResearchEngine {
         totalArtifacts: allArtifacts.length,
         clusters,
         ...(keyPeople.length > 0 ? { keyPeople } : {}),
+        ...(rerankedBy ? { rerankedBy } : {}),
       };
       // Persist to disk cache unless a large fraction of sources failed (e.g. offline/outage)
       const failedAdapters = sourceStats.filter((s) => s.warning && s.count === 0).length;
@@ -650,6 +675,7 @@ export class ResearchEngine {
     limit?: number;
     inspectTop?: number;
     maxChars?: number;
+    rerank?: boolean;
     enableTwoPass?: boolean;
     enableTrailHop?: boolean;
     filters?: SearchQuery["filters"];
@@ -672,6 +698,7 @@ export class ResearchEngine {
       recency: params.recency,
       sort: params.sort,
       limit,
+      rerank: params.rerank,
       filters: params.filters,
     });
 
@@ -1011,6 +1038,7 @@ export class ResearchEngine {
       additionalResults,
       ...(keyPeople.length > 0 ? { keyPeople } : {}),
       ...(trailDiscoveries ? { trailDiscoveries } : {}),
+      ...(searchOut.rerankedBy ? { rerankedBy: searchOut.rerankedBy } : {}),
       warnings,
       sourceStats: searchOut.sourceStats,
       cacheHit: searchOut.cacheHit,

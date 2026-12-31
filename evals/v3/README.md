@@ -77,6 +77,15 @@ npx tsx evals/v3/run-eval.ts plan \
   --tier smoke \
   --out evals/v3/out/plan-claude-smoke.json
 
+# Or run a surgical Tool-Config / Variant A/B sweep (e.g., testing the local ONNX semantic reranker
+# without re-running no_tools or search_web):
+npx tsx evals/v3/run-eval.ts plan \
+  --conditions research_selective \
+  --tool-variants baseline_lexical,precision_core,precision_rerank \
+  --tracks hard \
+  --tier smoke \
+  --out evals/v3/out/plan-ab-rerank.json
+
 # 4. Verify candidate runs and generate leak-free Stage A & Stage B blind judge packets
 npx tsx evals/v3/run-eval.ts verify evals/v3/out/runs.json --out-dir evals/v3/out/
 

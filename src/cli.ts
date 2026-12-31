@@ -227,6 +227,7 @@ Common options:
   --alt "<alt phrasing>"                 (search/brief) Repeatable alternate phrasing (up to 3)
   -s, --sources <a,b,...>                Explicit source IDs (e.g. github,blogs,openreview,datasets,x)
   --with-x                               Include X/Twitter (via local Ardia Grok or XAI_API_KEY)
+  --rerank                               Opt-in local ONNX semantic cross-encoder reranker (Xenova/ms-marco-MiniLM-L-6-v2)
   -r, --recency <day|week|month|year|any>
   --sort <relevance|recent|popular>
   -n, --limit <1-30>
@@ -367,6 +368,7 @@ export async function runCli(argv: string[]): Promise<void> {
         sources: parseSources(getVal(parsed, "--sources", "-s")),
         includeX: parsed.flags.has("--with-x"),
         noCache: parsed.flags.has("--no-cache"),
+        rerank: parsed.flags.has("--rerank") ? true : undefined,
         recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
         sort: parseSort(getVal(parsed, "--sort")),
         limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 20),
@@ -435,6 +437,7 @@ export async function runCli(argv: string[]): Promise<void> {
         sources: parseSources(getVal(parsed, "--sources", "-s")),
         includeX: parsed.flags.has("--with-x"),
         noCache: parsed.flags.has("--no-cache"),
+        rerank: parsed.flags.has("--rerank") ? true : undefined,
         recency: parseRecency(getVal(parsed, "--recency", "-r"), "any"),
         sort: parseSort(getVal(parsed, "--sort")),
         limit: parsePositiveInt(getVal(parsed, "--limit", "-n"), "--limit", 12),

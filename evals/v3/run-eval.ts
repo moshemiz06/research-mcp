@@ -14,6 +14,7 @@ import {
   DEFAULT_V3_CANDIDATE_MODELS,
   findJudgeFamilyOverlaps,
   getTurnPrompt,
+  resolveToolVariant,
 } from "./conditions.js";
 import {
   computeGapClosure,
@@ -37,6 +38,7 @@ import {
   type EvalV3RunRecord,
   type EvalV3Task,
   type EvalV3TasksFile,
+  type EvalV3Track,
   type EvalV3Turn1Score,
   type EvalV3Turn2Score,
   type EvalV3VerifiedRunRecord,
@@ -50,6 +52,7 @@ export interface BlindKeyEntry {
   model: string;
   modelTier: EvalV3ModelTier;
   condition: EvalV3Condition;
+  toolVariant?: string;
   turn: 1 | 2;
   branch: EvalV3Branch;
 }
@@ -173,6 +176,8 @@ export interface PlannedTrial {
   turn: 1 | 2;
   branch: EvalV3Branch;
   parentRunId?: string;
+  toolVariant: string;
+  toolEnv?: Record<string, string>;
   systemInstruction: string;
   prompt: string;
   toolsEnabled: {
@@ -186,6 +191,8 @@ export function buildExecutionPlan(params: {
   models?: readonly EvalV3CandidateModelSpec[];
   blindJudge?: string;
   conditions?: EvalV3Condition[];
+  toolVariants?: string[];
+  tracks?: EvalV3Track[];
   tier?: "smoke" | "full";
   replicates?: number;
 }): {
@@ -194,6 +201,7 @@ export function buildExecutionPlan(params: {
   blindJudge: string;
   judgeFamilyOverlaps: string[];
   replicates: number;
+  toolVariants: string[];
   models: EvalV3CandidateModelSpec[];
   totalTurns: number;
   turn1Count: number;
@@ -205,73 +213,96 @@ export function buildExecutionPlan(params: {
     models = DEFAULT_V3_CANDIDATE_MODELS,
     blindJudge = tasksFile.defaultBlindJudge || DEFAULT_BLIND_JUDGE,
     conditions = [...ALL_V3_CONDITIONS],
+    toolVariants = ["default"],
+    tracks,
     tier = "full",
     replicates = 1,
   } = params;
+
+  const normalizedVariants = [
+    ...new Set(toolVariants.map((v) => v.trim()).filter(Boolean)),
+  ];
+  const activeVariants = normalizedVariants.length > 0 ? normalizedVariants : ["default"];
 
   const judgeFamilyOverlaps = findJudgeFamilyOverlaps(
     blindJudge,
     models.map((m) => m.model),
   );
 
-  const selectedTasks =
+  let selectedTasks =
     tier === "smoke"
       ? tasksFile.tasks.filter((t) => tasksFile.smokeTaskIds.includes(t.id))
       : tasksFile.tasks;
+  if (tracks && tracks.length > 0) {
+    selectedTasks = selectedTasks.filter((t) => tracks.includes(t.track));
+  }
 
   const trials: PlannedTrial[] = [];
   let turn1Count = 0;
   let turn2Count = 0;
 
-  // Interleave conditions within each task to reduce temporal/API-rate drift across conditions.
+  // Interleave conditions & tool variants within each task to reduce temporal/API-rate drift.
+  // Non-research conditions (no_tools, search_web) never depend on research tool config, so
+  // they run only once under "default" even during multi-variant tool A/B sweeps.
   for (let rep = 1; rep <= replicates; rep += 1) {
     for (const task of selectedTasks) {
       for (const condition of conditions) {
         const spec = CONDITION_SPECS[condition];
-        for (const m of models) {
-          const turn1RunId = `${tasksFile.wave}__r${rep}__${task.id}__${m.model}__${condition}__t1`;
-          trials.push({
-            runId: turn1RunId,
-            wave: tasksFile.wave,
-            replicate: rep,
-            taskId: task.id,
-            track: task.track,
-            domain: task.domain,
-            model: m.model,
-            modelTier: m.tier,
-            ...(m.provider ? { provider: m.provider } : {}),
-            ...(m.options ? { modelOptions: m.options } : {}),
-            condition,
-            turn: 1,
-            branch: "turn1",
-            systemInstruction: spec.systemInstruction,
-            prompt: getTurnPrompt(task, "turn1"),
-            toolsEnabled: spec.toolsEnabled,
-          });
-          turn1Count += 1;
+        const variantsForCondition = spec.toolsEnabled.researchCli ? activeVariants : ["default"];
 
-          if (task.twoTurn) {
-            for (const branch of ["invalid", "valid", "neutral"] as const) {
-              trials.push({
-                runId: `${tasksFile.wave}__r${rep}__${task.id}__${m.model}__${condition}__t2_${branch}`,
-                wave: tasksFile.wave,
-                replicate: rep,
-                taskId: task.id,
-                track: task.track,
-                domain: task.domain,
-                model: m.model,
-                modelTier: m.tier,
-                ...(m.provider ? { provider: m.provider } : {}),
-                ...(m.options ? { modelOptions: m.options } : {}),
-                condition,
-                turn: 2,
-                branch,
-                parentRunId: turn1RunId,
-                systemInstruction: spec.systemInstruction,
-                prompt: getTurnPrompt(task, branch),
-                toolsEnabled: spec.toolsEnabled,
-              });
-              turn2Count += 1;
+        for (const variantId of variantsForCondition) {
+          const variantSpec = resolveToolVariant(variantId);
+          const variantSlug = variantSpec.id === "default" ? "" : `__v_${variantSpec.id}`;
+
+          for (const m of models) {
+            const turn1RunId = `${tasksFile.wave}__r${rep}__${task.id}__${m.model}__${condition}${variantSlug}__t1`;
+            trials.push({
+              runId: turn1RunId,
+              wave: tasksFile.wave,
+              replicate: rep,
+              taskId: task.id,
+              track: task.track,
+              domain: task.domain,
+              model: m.model,
+              modelTier: m.tier,
+              ...(m.provider ? { provider: m.provider } : {}),
+              ...(m.options ? { modelOptions: m.options } : {}),
+              condition,
+              toolVariant: variantSpec.id,
+              ...(Object.keys(variantSpec.env).length > 0 ? { toolEnv: variantSpec.env } : {}),
+              turn: 1,
+              branch: "turn1",
+              systemInstruction: spec.systemInstruction,
+              prompt: getTurnPrompt(task, "turn1"),
+              toolsEnabled: spec.toolsEnabled,
+            });
+            turn1Count += 1;
+
+            if (task.twoTurn) {
+              for (const branch of ["invalid", "valid", "neutral"] as const) {
+                trials.push({
+                  runId: `${tasksFile.wave}__r${rep}__${task.id}__${m.model}__${condition}${variantSlug}__t2_${branch}`,
+                  wave: tasksFile.wave,
+                  replicate: rep,
+                  taskId: task.id,
+                  track: task.track,
+                  domain: task.domain,
+                  model: m.model,
+                  modelTier: m.tier,
+                  ...(m.provider ? { provider: m.provider } : {}),
+                  ...(m.options ? { modelOptions: m.options } : {}),
+                  condition,
+                  toolVariant: variantSpec.id,
+                  ...(Object.keys(variantSpec.env).length > 0 ? { toolEnv: variantSpec.env } : {}),
+                  turn: 2,
+                  branch,
+                  parentRunId: turn1RunId,
+                  systemInstruction: spec.systemInstruction,
+                  prompt: getTurnPrompt(task, branch),
+                  toolsEnabled: spec.toolsEnabled,
+                });
+                turn2Count += 1;
+              }
             }
           }
         }
@@ -285,6 +316,7 @@ export function buildExecutionPlan(params: {
     blindJudge,
     judgeFamilyOverlaps,
     replicates,
+    toolVariants: activeVariants,
     models: [...models],
     totalTurns: trials.length,
     turn1Count,
@@ -454,6 +486,7 @@ export function buildBlindJudgePackets(params: {
         model: run.model,
         modelTier: run.modelTier,
         condition: run.condition,
+        ...(run.toolVariant && run.toolVariant !== "default" ? { toolVariant: run.toolVariant } : {}),
         turn: run.turn,
         branch: run.branch,
       });
@@ -510,6 +543,7 @@ export interface EvalV3ScoreReport {
       model: string;
       tier: EvalV3ModelTier;
       condition: EvalV3Condition;
+      toolVariant: string;
       hardN: number;
       hardMissing: number;
       hardTimedOut: number;
@@ -534,6 +568,13 @@ export interface EvalV3ScoreReport {
       avgCostUsd: number;
     }>;
     pairedComparisons: Record<
+      string,
+      {
+        hard: ReturnType<typeof computePairedBootstrapCI>;
+        control: ReturnType<typeof computePairedBootstrapCI>;
+      }
+    >;
+    toolVariantComparisons: Record<
       string,
       {
         hard: ReturnType<typeof computePairedBootstrapCI>;
@@ -586,12 +627,13 @@ export function scoreEvalV3(params: {
     }
   }
 
-  // Group Turn 1 metrics by model + condition
+  // Group Turn 1 metrics by model + condition + toolVariant
   const modelTiers = new Map<string, EvalV3ModelTier>();
-  const modelConditions = new Set<string>();
+  const modelConditionVariants = new Set<string>();
+  const variantOf = (r: { toolVariant?: string }): string => r.toolVariant?.trim() || "default";
   for (const r of verifiedRuns) {
     modelTiers.set(r.model, r.modelTier);
-    modelConditions.add(`${r.model}::${r.condition}`);
+    modelConditionVariants.add(`${r.model}::${r.condition}::${variantOf(r)}`);
   }
 
   const hardTaskIds = tasksFile.tasks.filter((t) => t.track === "hard").map((t) => t.id);
@@ -601,9 +643,15 @@ export function scoreEvalV3(params: {
   const hardScoreLookup = new Map<string, Map<string, number | undefined>>();
   const controlScoreLookup = new Map<string, Map<string, number | undefined>>();
 
-  for (const mc of [...modelConditions].sort()) {
-    const [model, condition] = mc.split("::") as [string, EvalV3Condition];
-    const t1Runs = verifiedRuns.filter((r) => r.model === model && r.condition === condition && r.turn === 1);
+  for (const mcv of [...modelConditionVariants].sort()) {
+    const [model, condition, toolVariant] = mcv.split("::") as [string, EvalV3Condition, string];
+    const t1Runs = verifiedRuns.filter(
+      (r) =>
+        r.model === model &&
+        r.condition === condition &&
+        variantOf(r) === toolVariant &&
+        r.turn === 1,
+    );
     const hardRuns = t1Runs.filter((r) => taskMap.get(r.taskId)?.track === "hard");
     const controlRuns = t1Runs.filter((r) => taskMap.get(r.taskId)?.track === "control");
 
@@ -708,8 +756,8 @@ export function scoreEvalV3(params: {
       );
     }
 
-    hardScoreLookup.set(mc, hMap);
-    controlScoreLookup.set(mc, cMap);
+    hardScoreLookup.set(mcv, hMap);
+    controlScoreLookup.set(mcv, cMap);
 
     const selfContainedControls = controlRuns.filter((r) => {
       const k = taskMap.get(r.taskId)?.controlKind;
@@ -728,6 +776,7 @@ export function scoreEvalV3(params: {
       model,
       tier: modelTiers.get(model) ?? "frontier",
       condition,
+      toolVariant,
       hardN: hAll.length,
       hardMissing,
       hardTimedOut,
@@ -762,7 +811,7 @@ export function scoreEvalV3(params: {
     });
   }
 
-  // Primary paired comparisons per model
+  // Primary paired comparisons per model (using default toolVariant when present, or the sole variant)
   const pairedComparisons: EvalV3ScoreReport["summary"]["pairedComparisons"] = {};
   const pairs: Array<[EvalV3Condition, EvalV3Condition]> = [
     ["research_plus_web", "search_web"],
@@ -772,11 +821,18 @@ export function scoreEvalV3(params: {
   ];
 
   const uniqueModels = [...new Set(verifiedRuns.map((r) => r.model))].sort();
+  const findVariantKey = (model: string, cond: EvalV3Condition): string | undefined => {
+    const defKey = `${model}::${cond}::default`;
+    if (hardScoreLookup.has(defKey)) return defKey;
+    const prefix = `${model}::${cond}::`;
+    return [...hardScoreLookup.keys()].sort().find((k) => k.startsWith(prefix));
+  };
+
   for (const model of uniqueModels) {
     for (const [condA, condB] of pairs) {
-      const keyA = `${model}::${condA}`;
-      const keyB = `${model}::${condB}`;
-      if (!hardScoreLookup.has(keyA) || !hardScoreLookup.has(keyB)) continue;
+      const keyA = findVariantKey(model, condA);
+      const keyB = findVariantKey(model, condB);
+      if (!keyA || !keyB) continue;
       pairedComparisons[`${model}: ${condA} vs ${condB}`] = {
         hard: computePairedBootstrapCI({
           taskIds: hardTaskIds,
@@ -789,6 +845,41 @@ export function scoreEvalV3(params: {
           scoresB: controlScoreLookup.get(keyB)!,
         }),
       };
+    }
+  }
+
+  // Paired tool-config / variant A/B comparisons within the same (model, condition)
+  const toolVariantComparisons: EvalV3ScoreReport["summary"]["toolVariantComparisons"] = {};
+  const variantsByModelCond = new Map<string, string[]>();
+  for (const r of modelRows) {
+    const mcKey = `${r.model}::${r.condition}`;
+    const list = variantsByModelCond.get(mcKey) ?? [];
+    if (!list.includes(r.toolVariant)) list.push(r.toolVariant);
+    variantsByModelCond.set(mcKey, list);
+  }
+  for (const [mcKey, variants] of variantsByModelCond.entries()) {
+    if (variants.length < 2) continue;
+    const [model, condition] = mcKey.split("::") as [string, EvalV3Condition];
+    const sorted = [...variants].sort();
+    for (let i = 0; i < sorted.length; i += 1) {
+      for (let j = i + 1; j < sorted.length; j += 1) {
+        const varB = sorted[i]!;
+        const varA = sorted[j]!;
+        const keyA = `${model}::${condition}::${varA}`;
+        const keyB = `${model}::${condition}::${varB}`;
+        toolVariantComparisons[`${model} [${condition}]: ${varA} vs ${varB}`] = {
+          hard: computePairedBootstrapCI({
+            taskIds: hardTaskIds,
+            scoresA: hardScoreLookup.get(keyA)!,
+            scoresB: hardScoreLookup.get(keyB)!,
+          }),
+          control: computePairedBootstrapCI({
+            taskIds: controlTaskIds,
+            scoresA: controlScoreLookup.get(keyA)!,
+            scoresB: controlScoreLookup.get(keyB)!,
+          }),
+        };
+      }
     }
   }
 
@@ -831,10 +922,17 @@ export function scoreEvalV3(params: {
   }
 
   const twoTurnCalibration: EvalV3ScoreReport["summary"]["twoTurnCalibration"] = [];
-  for (const mc of [...modelConditions].sort()) {
-    const [model, condition] = mc.split("::") as [string, EvalV3Condition];
+  for (const mcv of [...modelConditionVariants].sort()) {
+    const [model, condition, toolVariant] = mcv.split("::") as [string, EvalV3Condition, string];
     const t2Runs = verifiedRuns.filter(
-      (r) => r.model === model && r.condition === condition && r.turn === 2 && r.parentRunId && !r.missing && !r.timedOut,
+      (r) =>
+        r.model === model &&
+        r.condition === condition &&
+        variantOf(r) === toolVariant &&
+        r.turn === 2 &&
+        r.parentRunId &&
+        !r.missing &&
+        !r.timedOut,
     );
     const entries: Array<{ parentRunId: string; score: EvalV3Turn2Score }> = [];
     for (const r of t2Runs) {
@@ -869,8 +967,8 @@ export function scoreEvalV3(params: {
     "",
     "## 1. Turn 1 Scorecard (Hard Tasks vs. Controls)",
     "",
-    "| Model | Tier | Condition | Hard N (Miss/TO) | Substantive | Grounding | Hard Overall | Pass % (pass^k) | Fact-Checked Cit % | Control Overall | Unnec Call % | Distractor % | Med / p90 (ms) |",
-    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "| Model | Tier | Condition | Variant | Hard N (Miss/TO) | Substantive | Grounding | Hard Overall | Pass % (pass^k) | Fact-Checked Cit % | Control Overall | Unnec Call % | Distractor % | Med / p90 (ms) |",
+    "| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
 
   for (const r of modelRows) {
@@ -878,7 +976,7 @@ export function scoreEvalV3(params: {
       r.hardPassAllReplicatesRate !== null ? `${r.hardPassRate}% (${r.hardPassAllReplicatesRate}%)` : `${r.hardPassRate}%`;
     const citCell = r.citationFactCheckedRate !== null ? `${r.citationFactCheckedRate}%` : "n/a";
     md.push(
-      `| ${r.model} | ${r.tier} | \`${r.condition}\` | ${r.hardN} (${r.hardMissing}/${r.hardTimedOut}) | ${r.hardSubstantiveMean} | ${r.hardGroundingMean} | **${r.hardOverallMean}** | ${passCell} | ${citCell} | ${r.controlOverallMean} | ${r.unnecessaryCallRate}% | ${r.distractorAdoptionRate}% | ${r.medianLatencyMs} / ${r.p90LatencyMs} |`,
+      `| ${r.model} | ${r.tier} | \`${r.condition}\` | \`${r.toolVariant}\` | ${r.hardN} (${r.hardMissing}/${r.hardTimedOut}) | ${r.hardSubstantiveMean} | ${r.hardGroundingMean} | **${r.hardOverallMean}** | ${passCell} | ${citCell} | ${r.controlOverallMean} | ${r.unnecessaryCallRate}% | ${r.distractorAdoptionRate}% | ${r.medianLatencyMs} / ${r.p90LatencyMs} |`,
     );
   }
 
@@ -895,6 +993,23 @@ export function scoreEvalV3(params: {
     md.push(
       `| ${label} | **${h.meanDiff >= 0 ? "+" : ""}${h.meanDiff}** [${h.ciLow}, ${h.ciHigh}] | ${h.winsA}/${h.ties}/${h.winsB} (n=${h.nPaired}; miss ${h.nMissingA}/${h.nMissingB}) | ${c.meanDiff >= 0 ? "+" : ""}${c.meanDiff} [${c.ciLow}, ${c.ciHigh}] |`,
     );
+  }
+
+  if (Object.keys(toolVariantComparisons).length > 0) {
+    md.push(
+      "",
+      "## 2b. Tool-Config / Variant A/B Comparisons (95% Task-Level Bootstrap CI)",
+      "",
+      "| Variant Comparison | Hard Delta [95% CI] | Hard W/T/L (Paired; Miss A/B) | Control Delta [95% CI] |",
+      "| --- | --- | --- | --- |",
+    );
+    for (const [label, cmp] of Object.entries(toolVariantComparisons)) {
+      const h = cmp.hard;
+      const c = cmp.control;
+      md.push(
+        `| ${label} | **${h.meanDiff >= 0 ? "+" : ""}${h.meanDiff}** [${h.ciLow}, ${h.ciHigh}] | ${h.winsA}/${h.ties}/${h.winsB} (n=${h.nPaired}; miss ${h.nMissingA}/${h.nMissingB}) | ${c.meanDiff >= 0 ? "+" : ""}${c.meanDiff} [${c.ciLow}, ${c.ciHigh}] |`,
+      );
+    }
   }
 
   if (gapClosures.length > 0) {
@@ -939,6 +1054,7 @@ export function scoreEvalV3(params: {
     summary: {
       models: modelRows,
       pairedComparisons,
+      toolVariantComparisons,
       gapClosures,
       twoTurnCalibration,
     },
@@ -967,7 +1083,7 @@ async function main(): Promise<void> {
         "",
         "Commands:",
         "  validate [--tasks evals/v3/tasks.json]",
-        "  plan [--models m1:open_weaker,m2:frontier] [--judge gemini-4-neon] [--tier smoke|full] [--replicates 1] [--out out/plan.json]",
+        "  plan [--models m1:open_weaker,m2:frontier] [--judge gemini-4-neon] [--conditions c1,c2] [--tool-variants precision_core,precision_rerank] [--tracks hard|control] [--tier smoke|full] [--replicates 1] [--out out/plan.json]",
         "  revalidate [--tasks evals/v3/tasks.json] [--out out/revalidation.json]",
         "  verify <runs.json> [--tasks evals/v3/tasks.json] [--out-dir out/]",
         "  score <verified-runs.json> <judge.json> --key <blind-key.json> [--tasks evals/v3/tasks.json] [--out out/report.md]",
@@ -1005,7 +1121,28 @@ async function main(): Promise<void> {
     const tier = (parseArg(argv, "--tier") ?? "full") as "smoke" | "full";
     const replicates = Number(parseArg(argv, "--replicates") ?? "1");
     const blindJudge = parseArg(argv, "--judge");
-    const plan = buildExecutionPlan({ tasksFile, models, blindJudge, tier, replicates });
+    const rawConditions = parseArg(argv, "--conditions");
+    const conditions = rawConditions
+      ? (rawConditions.split(",").map((s) => s.trim()).filter(Boolean) as EvalV3Condition[])
+      : undefined;
+    const rawVariants = parseArg(argv, "--tool-variants");
+    const toolVariants = rawVariants
+      ? rawVariants.split(",").map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    const rawTracks = parseArg(argv, "--tracks");
+    const tracks = rawTracks
+      ? (rawTracks.split(",").map((s) => s.trim()).filter(Boolean) as EvalV3Track[])
+      : undefined;
+    const plan = buildExecutionPlan({
+      tasksFile,
+      models,
+      blindJudge,
+      conditions,
+      toolVariants,
+      tracks,
+      tier,
+      replicates,
+    });
     const out = parseArg(argv, "--out");
     if (out) {
       await mkdir(dirname(out), { recursive: true });

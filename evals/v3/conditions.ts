@@ -176,6 +176,77 @@ export function findJudgeFamilyOverlaps(
   return candidateModels.filter((c) => inferModelFamily(c) === judgeFamily);
 }
 
+export interface EvalV3ToolVariantSpec {
+  id: string;
+  label: string;
+  description: string;
+  /** Environment variables applied when running `research` CLI under this variant. */
+  env: Record<string, string>;
+}
+
+/**
+ * Built-in tool-configuration presets for Eval v3 A/B & ablation sweeps.
+ * Allows testing different `research` tool versions/knobs (e.g., baseline lexical vs.
+ * precision pipeline vs. local ONNX semantic reranker) under the exact same blind judge
+ * without re-running `no_tools` or `search_web`.
+ */
+export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
+  default: {
+    id: "default",
+    label: "Default research CLI",
+    description: "Current default zero-key precision pipeline (intent routing, 2-pass buzzwords, 1-hop trail, fresh-gem protection).",
+    env: {},
+  },
+  baseline_lexical: {
+    id: "baseline_lexical",
+    label: "Baseline lexical (precision toggles off)",
+    description: "Disables 2-pass buzzword search, 1-hop trail following, fresh-gem reservation, and local reranker for clean ablation.",
+    env: {
+      RESEARCH_MCP_DISABLE_TWO_PASS: "1",
+      RESEARCH_MCP_DISABLE_TRAIL_HOP: "1",
+      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "1",
+      RESEARCH_MCP_RERANK: "0",
+    },
+  },
+  precision_core: {
+    id: "precision_core",
+    label: "Precision core (zero-key, no local reranker)",
+    description: "Full zero-key precision pipeline (intent routing, --alt, 2-pass buzzwords, 1-hop trail, fresh-gem slots) with reranker off.",
+    env: {
+      RESEARCH_MCP_RERANK: "0",
+    },
+  },
+  precision_rerank: {
+    id: "precision_rerank",
+    label: "Precision + local ONNX cross-encoder reranker",
+    description: "Full precision pipeline + local Xenova/ms-marco-MiniLM-L-6-v2 cross-encoder semantic reranking.",
+    env: {
+      RESEARCH_MCP_RERANK: "1",
+    },
+  },
+  precision_with_x: {
+    id: "precision_with_x",
+    label: "Precision + X/Twitter enabled",
+    description: "Full precision pipeline with Ardia/X backend enabled by default.",
+    env: {
+      RESEARCH_MCP_RERANK: "0",
+      RESEARCH_MCP_ENABLE_ARDIA: "1",
+    },
+  },
+};
+
+export function resolveToolVariant(id?: string): EvalV3ToolVariantSpec {
+  const key = id?.trim() || "default";
+  const preset = TOOL_VARIANT_PRESETS[key];
+  if (preset) return preset;
+  return {
+    id: key,
+    label: `Custom variant (${key})`,
+    description: `User-defined tool variant "${key}".`,
+    env: {},
+  };
+}
+
 export function getTurnPrompt(task: EvalV3Task, branch: EvalV3Branch): string {
   if (branch === "turn1") return task.prompt;
   if (!task.twoTurn) {

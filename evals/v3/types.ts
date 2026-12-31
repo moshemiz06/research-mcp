@@ -123,6 +123,8 @@ export interface EvalV3RunRecord {
   model: string;
   modelTier: EvalV3ModelTier;
   condition: EvalV3Condition;
+  /** Optional tool configuration variant ID for A/B testing (e.g., "baseline_lexical", "precision_core", "precision_rerank"). */
+  toolVariant?: string;
   turn: 1 | 2;
   branch: EvalV3Branch;
   /** Required when turn === 2: links back to the saved Turn 1 runId. */
