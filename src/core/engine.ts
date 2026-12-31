@@ -161,6 +161,10 @@ function authCacheScope(): string {
     process.env.REDDIT_CLIENT_ID || "",
     process.env.OPENALEX_API_KEY || "",
     process.env.RESEARCH_MCP_X_PROVIDER || "",
+    process.env.RESEARCH_MCP_ENABLE_ARDIA || "",
+    process.env.RESEARCH_MCP_DISABLE_TWO_PASS || "",
+    process.env.RESEARCH_MCP_DISABLE_TRAIL_HOP || "",
+    process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS || "",
   ].join("|");
   return sig.replace(/\|/g, "") === ""
     ? "default"
@@ -762,11 +766,26 @@ export class ResearchEngine {
               if (added.length >= 4) break;
             }
             if (added.length > 0) {
-              const combined = [...searchOut.clusters, ...added];
+              // Ensure Pass-2 discoveries survive even when Round 1 already filled `limit`:
+              // keep the top Round-1 anchors and any reserved fresh gems, replacing only the
+              // lowest-ranked non-fresh tail slots with Pass-2 discoveries.
+              const base = [...searchOut.clusters];
+              const maxKeep = Math.max(inspectTop, limit - added.length);
+              const trimmedBase: ClusteredResult[] = [];
+              const deferredTail: ClusteredResult[] = [];
+              for (let idx = 0; idx < base.length; idx++) {
+                const item = base[idx]!;
+                if (idx < inspectTop || item.isFreshGem || trimmedBase.length < maxKeep) {
+                  trimmedBase.push(item);
+                } else {
+                  deferredTail.push(item);
+                }
+              }
+              const mergedClusters = [...trimmedBase, ...added, ...deferredTail].slice(0, limit);
               searchOut = {
                 ...searchOut,
                 totalArtifacts: searchOut.totalArtifacts + pass2.totalArtifacts,
-                clusters: combined.slice(0, limit),
+                clusters: mergedClusters,
               };
             }
           }

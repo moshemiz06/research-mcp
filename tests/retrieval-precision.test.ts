@@ -330,4 +330,91 @@ describe("PR 1: Retrieval Precision Upgrades", () => {
     expect(rendered).toContain("1-Hop Trail Discoveries");
     expect(rendered).toContain("pluralistic-bench");
   });
+
+  it("preserves Pass-2 buzzword discoveries even when Round 1 completely fills `limit` and isolates cache by RESEARCH_MCP_ENABLE_ARDIA", async () => {
+    const registry = new SourceRegistry([
+      makeMockAdapter("openalex", ["ai", "general"], () =>
+        Array.from({ length: 6 }, (_, i) =>
+          makeArtifact({
+            id: `openalex:W${i}`,
+            kind: "paper",
+            source: "openalex",
+            title: `Pluralistic Alignment Study ${i}`,
+            summary: "Personal alignment modeling for diverse user values.",
+            authors: ["Author A"],
+            tags: ["Pluralistic Alignment"],
+            publishedAt: "2026-10-01",
+            sourceRank: i,
+          }),
+        ),
+      ),
+      makeMockAdapter("github", ["ai", "general"], (q) => {
+        if (q.query.toLowerCase().includes("pluralistic")) {
+          return [
+            makeArtifact({
+              id: "github:org/pluralistic-toolkit",
+              kind: "repo",
+              source: "github",
+              title: "org/pluralistic-toolkit",
+              summary: "Open-source toolkit for pluralistic alignment.",
+              publishedAt: "2026-12-20",
+              metrics: { stars: 60 },
+            }),
+          ];
+        }
+        return [];
+      }),
+    ]);
+
+    const engine = new ResearchEngine(registry);
+    engine.inspect = async (target: string) => ({
+      target,
+      kind: "paper",
+      source: "openalex",
+      title: target,
+      url: `https://example.com/${target}`,
+      links: [],
+      canonicalKeys: [target],
+      sections: [{ heading: "Abstract", content: "Summary." }],
+    });
+
+    // Round 1 returns 6 papers filling limit=5; Pass 2 github hit MUST survive into brief output
+    const brief = await engine.brief({
+      query: "personal alignment",
+      domain: "ai",
+      limit: 5,
+      inspectTop: 1,
+      enableTwoPass: true,
+      enableTrailHop: false,
+    });
+    const allIds = [
+      ...brief.deepDives.map((d) => d.cluster.primary.id),
+      ...brief.additionalResults.map((c) => c.primary.id),
+    ];
+    expect(allIds).toContain("github:org/pluralistic-toolkit");
+
+    // Verify RESEARCH_MCP_ENABLE_ARDIA isolates cache entries
+    let calls = 0;
+    const cacheEngine = new ResearchEngine(
+      new SourceRegistry([
+        makeMockAdapter("github", ["ai", "general"], () => {
+          calls += 1;
+          return [makeArtifact({ id: `github:org/hit-${calls}`, title: "personal alignment" })];
+        }),
+      ]),
+    );
+    const prev = process.env.RESEARCH_MCP_ENABLE_ARDIA;
+    try {
+      delete process.env.RESEARCH_MCP_ENABLE_ARDIA;
+      await cacheEngine.search({ query: "personal alignment", domain: "ai" });
+      await cacheEngine.search({ query: "personal alignment", domain: "ai" });
+      expect(calls).toBe(1);
+      process.env.RESEARCH_MCP_ENABLE_ARDIA = "1";
+      await cacheEngine.search({ query: "personal alignment", domain: "ai" });
+      expect(calls).toBe(2);
+    } finally {
+      if (prev === undefined) delete process.env.RESEARCH_MCP_ENABLE_ARDIA;
+      else process.env.RESEARCH_MCP_ENABLE_ARDIA = prev;
+    }
+  });
 });
