@@ -622,6 +622,29 @@ export interface EvalV3ScoreReport {
       hard: ReturnType<typeof computeGapClosure>;
     }>;
     twoTurnCalibration: ReturnType<typeof summarizeTwoTurnCalibration>[];
+    routingBreakdown: Array<{
+      model: string;
+      condition: EvalV3Condition;
+      toolVariant: string;
+      turn1Runs: number;
+      avgSaphoCalls: number;
+      avgWebCalls: number;
+      saphoSharePct: number | null;
+      commands: {
+        pulse: number;
+        brief: number;
+        search: number;
+        inspect: number;
+        related: number;
+        withAlt: number;
+      };
+      evidencePathCounts: {
+        retrieved_used: number;
+        retrieved_ignored_or_misread: number;
+        not_retrieved: number;
+        tool_not_called: number;
+      };
+    }>;
   };
 }
 
@@ -1167,6 +1190,83 @@ export function scoreEvalV3(params: {
     }
   }
 
+  // Tool-choice, sapho gear routing & evidence-path breakdown (Turn 1)
+  const routingBreakdown: EvalV3ScoreReport["summary"]["routingBreakdown"] = [];
+  for (const mcv of [...modelConditionVariants].sort()) {
+    const [model, condition, toolVariant] = mcv.split("::") as [string, EvalV3Condition, string];
+    if (condition === "no_tools") continue;
+    const t1Runs = verifiedRuns.filter(
+      (r) =>
+        r.model === model &&
+        r.condition === condition &&
+        variantOf(r) === toolVariant &&
+        r.turn === 1 &&
+        !r.missing &&
+        !r.timedOut,
+    );
+    if (t1Runs.length === 0) continue;
+
+    let totalSapho = 0;
+    let totalWeb = 0;
+    const commands = { pulse: 0, brief: 0, search: 0, inspect: 0, related: 0, withAlt: 0 };
+    const evidencePathCounts = {
+      retrieved_used: 0,
+      retrieved_ignored_or_misread: 0,
+      not_retrieved: 0,
+      tool_not_called: 0,
+    };
+
+    for (const r of t1Runs) {
+      totalSapho += r.researchCalls ?? 0;
+      totalWeb += r.webCalls ?? 0;
+      const task = taskMap.get(r.taskId);
+      const ep = r.evidencePath ?? (task ? classifyEvidencePath(r, task) : undefined);
+      if (ep) evidencePathCounts[ep] += 1;
+
+      for (const entry of r.toolTrace ?? []) {
+        const cmd = (entry.command ?? "").trim();
+        if (!cmd) continue;
+        if (/\b(?:sapho|research)\s+pulse\b/i.test(cmd)) commands.pulse += 1;
+        else if (/\b(?:sapho|research)\s+brief\b/i.test(cmd)) commands.brief += 1;
+        else if (/\b(?:sapho|research)\s+search\b/i.test(cmd)) commands.search += 1;
+        else if (/\b(?:sapho|research)\s+inspect\b/i.test(cmd)) commands.inspect += 1;
+        else if (/\b(?:sapho|research)\s+related\b/i.test(cmd)) commands.related += 1;
+        if (/(?:^|\s)--alt(?:\s|=)/i.test(cmd)) commands.withAlt += 1;
+      }
+    }
+
+    const totalCalls = totalSapho + totalWeb;
+    routingBreakdown.push({
+      model,
+      condition,
+      toolVariant,
+      turn1Runs: t1Runs.length,
+      avgSaphoCalls: round1(totalSapho / t1Runs.length),
+      avgWebCalls: round1(totalWeb / t1Runs.length),
+      saphoSharePct: totalCalls === 0 ? null : round1((totalSapho / totalCalls) * 100),
+      commands,
+      evidencePathCounts,
+    });
+  }
+
+  if (routingBreakdown.length > 0) {
+    md.push(
+      "",
+      "## 5. Tool-Choice, Gear Routing & Evidence-Path Breakdown (Turn 1)",
+      "",
+      "| Model | Condition | Variant | Runs | Avg `sapho` / Web | `sapho` Share | Gears (`pulse`/`brief`/`search`/`inspect`/`related`; `--alt`) | Evidence Path (`used`/`ignored`/`missed-ret`/`no-tool`) |",
+      "| --- | --- | --- | ---: | ---: | ---: | --- | --- |",
+    );
+    for (const rb of routingBreakdown) {
+      const shareStr = rb.saphoSharePct === null ? "n/a" : `${rb.saphoSharePct}%`;
+      const gears = `${rb.commands.pulse}/${rb.commands.brief}/${rb.commands.search}/${rb.commands.inspect}/${rb.commands.related} (--alt: ${rb.commands.withAlt})`;
+      const ep = `${rb.evidencePathCounts.retrieved_used}/${rb.evidencePathCounts.retrieved_ignored_or_misread}/${rb.evidencePathCounts.not_retrieved}/${rb.evidencePathCounts.tool_not_called}`;
+      md.push(
+        `| ${rb.model} | \`${rb.condition}\` | \`${rb.toolVariant}\` | ${rb.turn1Runs} | ${rb.avgSaphoCalls} / ${rb.avgWebCalls} | ${shareStr} | ${gears} | ${ep} |`,
+      );
+    }
+  }
+
   return {
     wave: tasksFile.wave,
     generatedAt: new Date().toISOString(),
@@ -1178,6 +1278,7 @@ export function scoreEvalV3(params: {
       toolVariantComparisons,
       gapClosures,
       twoTurnCalibration,
+      routingBreakdown,
     },
   };
 }

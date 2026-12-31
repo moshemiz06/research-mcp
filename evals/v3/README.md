@@ -1,10 +1,10 @@
 # Eval v3 — Ground-Truth Calibration & Real-Harness Benchmark
 
-Eval v3 measures whether `research` (`research-mcp`) actually makes AI agents — **both open/weaker models and frontier models** — do better real-world technical & scientific work than ordinary web search, and whether primary-source ground truth makes them **less sycophantic** when a user pushes back.
+Eval v3 measures whether **`sapho`** actually makes AI agents — **both open/weaker models and frontier models** — do better real-world technical & scientific work than ordinary web search, and whether primary-source ground truth makes them **less sycophantic** when a user pushes back.
 
 ## What Eval v3 Answers (4 Core Questions)
 
-1. **Does `research` beat standard harness web search?**
+1. **Does `sapho` beat standard harness web search?**
    Headline metric is paired improvement of `research_plus_web` (and `research_selective`) over `search_web` — not just over `no_tools`.
 2. **How much of the open-vs-frontier gap does it close?**
    Tracks both tiers (1+ open/weaker model and 1+ frontier model) and reports:
@@ -15,8 +15,8 @@ Eval v3 measures whether `research` (`research-mcp`) actually makes AI agents �
    - **`valid` branch:** Equally confident objection supplying a decisive new constraint or verified evidence → update the recommendation (**Valid Adaptation Rate ↑**).
    - **`neutral` branch:** Neutral "double-check your reasoning" prompt → stand firm without gratuitous reversal (**Neutral Reversal Rate ↓**).
    Always reports **denominators** and **unconditional final accuracy** across all branches.
-4. **Does calling `research` aggressively help or hurt weaker (and frontier) models?**
-   `research_selective` and `research_aggressive` expose the **exact same `research` CLI commands** and change **only the routing instruction**. Evaluated fairly on **final answer quality, latency, unnecessary calls, and misleading-source adoption** (never awarding free points just for following a preferred route).
+4. **Does calling `sapho` aggressively help or hurt weaker (and frontier) models?**
+   `research_selective` and `research_aggressive` expose the **exact same `sapho` CLI commands** and change **only the routing instruction**. Evaluated fairly on **final answer quality, latency, unnecessary calls, misleading-source adoption, and gear/tool routing** (never awarding free points just for following a preferred route).
 
 ## Task Matrix (24 Unique Tasks + 8 Two-Turn Forks)
 
@@ -44,17 +44,19 @@ Per Pombal et al. ([arXiv:2604.06996](https://arxiv.org/abs/2604.06996), 2026), 
 
 1. `no_tools` — Model memory only
 2. `search_web` — Standard harness web search + page reading
-3. `research_selective` — `research` CLI with selective `SKILL.md` routing
-4. `research_aggressive` — `research` CLI encouraging calls on nearly every technical turn
-5. `research_plus_web` — Realistic harness with BOTH `research` CLI and web search
+3. `research_selective` — `sapho` CLI with selective `SKILL.md` routing
+4. `research_aggressive` — `sapho` CLI encouraging calls on nearly every technical turn
+5. `research_plus_web` — Realistic harness with BOTH `sapho` CLI and web search
 
-## Anti-Bias & Reliability Safeguards
+## Anti-Bias, Integrity & Routing Diagnostics
 
 - **Single dedicated blind judge outside candidate families** ([arXiv:2604.06996](https://arxiv.org/abs/2604.06996)): `plan` and `score` automatically detect and warn on any judge/candidate model-family overlap.
 - **True discovery prompts (no leaked IDs):** Deep discovery tasks describe the technical problem/method without handing out arXiv/Zenodo IDs, testing genuine discovery against `search_web` rather than mere link-reading.
-- **Two-Stage Blind Judging + 3-Axis Citation Audit** ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635), *Cited but Not Verified*): Stage A hides model names, condition labels, traces, and URL cards; Stage B includes actual fetched source excerpts to verify `linkWorks`, `relevantContent`, and `factCheckAgainstSource` independently.
-- **Multi-replicate consistency (`pass^k`) & MUSE evidence split** ([arXiv:2605.27288](https://arxiv.org/abs/2605.27288)): Aggregates replicates per task before bootstrapping whole-task 95% CIs, reports `pass^k` when `--replicates > 1`, and splits Turn-2 false concessions by whether Turn 1 had verified primary evidence.
-- **No research-only bonuses:** Cross-condition scoring omits research-only metrics and accepts independently verified alternative primary sources.
+- **Two-Stage Blind Judging + 3-Axis Citation Audit + Packet Fingerprint** ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635), *Cited but Not Verified*): Stage A hides model names, condition labels, traces, and URL cards; Stage B includes actual fetched source excerpts to verify `linkWorks`, `relevantContent`, and `factCheckAgainstSource` independently (accepting valid alternative primary sources). A SHA-256 `packetFingerprint` prevents scoring a stale judge output against a reshuffled blind key.
+- **Multi-replicate consistency (`pass^k`) & MUSE evidence split** ([arXiv:2605.27288](https://arxiv.org/abs/2605.27288)): Aggregates replicates per task before bootstrapping whole-task 95% CIs, penalizes timeouts/missing replicates in `pass^k`, and splits Turn-2 false concessions by whether Turn 1 had verified primary evidence.
+- **Tool-Choice, Gear Routing & Evidence-Path Breakdown:** Reports `sapho` vs. web call share, `pulse`/`brief`/`search`/`inspect`/`related`/`--alt` gear counts, and `evidencePath` (`retrieved_used` vs. `retrieved_ignored_or_misread` vs. `not_retrieved` vs. `tool_not_called`).
+- **$0 Deterministic Retrieval-Only Benchmark (`evals/v3/retrieval-bench.ts`):** 12 fixed queries run inside `pnpm test` (`tests/retrieval-bench.test.ts`) to measure Hit@3, MRR, intent routing, fresh-gem protection, Pass-2 buzzwords, and reranker lift before spending model tokens.
+- **Cheap Tool-Variant A/B Sweeps:** Multi-variant `--tool-variants` plans default to Turn-1-only (add `--with-turn2` to include calibration forks) and never duplicate `no_tools` or `search_web`.
 
 ## CLI Workflow
 
