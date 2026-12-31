@@ -496,7 +496,7 @@ export async function resolveArtifactUrl(
       const res = await fetchImpl(
         `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId)}`,
         {
-          headers: { "user-agent": "research-mcp-eval/0.2" },
+          headers: { "user-agent": "sapho-eval/0.2" },
           signal: AbortSignal.timeout(12_000),
         },
       );
@@ -565,7 +565,7 @@ export async function resolveArtifactUrl(
       const repoId = parts.slice(2).join(":");
       const apiSection = kind === "datasets" ? "datasets" : kind === "spaces" ? "spaces" : "models";
       const res = await fetchImpl(`https://huggingface.co/api/${apiSection}/${repoId}`, {
-        headers: { "user-agent": "research-mcp-eval/0.2" },
+        headers: { "user-agent": "sapho-eval/0.2" },
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
@@ -613,7 +613,7 @@ export async function resolveArtifactUrl(
     if (sourceType === "npm") {
       const pkgName = canonicalId.slice("npm:".length);
       const res = await fetchImpl(`https://registry.npmjs.org/${encodeURIComponent(pkgName)}`, {
-        headers: { "user-agent": "research-mcp-eval/0.2" },
+        headers: { "user-agent": "sapho-eval/0.2" },
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
@@ -656,7 +656,7 @@ export async function resolveArtifactUrl(
     if (sourceType === "crates") {
       const crateName = canonicalId.slice("crates:".length);
       const res = await fetchImpl(`https://crates.io/api/v1/crates/${encodeURIComponent(crateName)}`, {
-        headers: { "user-agent": "research-mcp-eval/0.2" },
+        headers: { "user-agent": "sapho-eval/0.2" },
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
@@ -711,7 +711,7 @@ export async function resolveArtifactUrl(
     if (sourceType === "zenodo") {
       const recId = canonicalId.slice("zenodo:".length);
       const res = await fetchImpl(`https://zenodo.org/api/records/${recId}`, {
-        headers: { "user-agent": "research-mcp-eval/0.2" },
+        headers: { "user-agent": "sapho-eval/0.2" },
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
@@ -757,7 +757,7 @@ export async function resolveArtifactUrl(
       const res = await fetchImpl(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
         {
-          headers: { "user-agent": "research-mcp-eval/0.2" },
+          headers: { "user-agent": "sapho-eval/0.2" },
           signal: AbortSignal.timeout(10_000),
         },
       );
@@ -793,7 +793,7 @@ export async function resolveArtifactUrl(
     const res = await fetchImpl(url, {
       method: "GET",
       redirect: "follow",
-      headers: { "user-agent": "Mozilla/5.0 research-mcp-eval/0.2" },
+      headers: { "user-agent": "Mozilla/5.0 sapho-eval/0.2" },
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
@@ -955,7 +955,7 @@ async function fetchArxivAbsHtmlFallback(
 ): Promise<ResolvedArtifact | undefined> {
   try {
     const res = await fetchImpl(`https://arxiv.org/abs/${encodeURIComponent(arxivId)}`, {
-      headers: { "user-agent": "Mozilla/5.0 research-mcp-eval/0.2" },
+      headers: { "user-agent": "Mozilla/5.0 sapho-eval/0.2" },
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
@@ -1034,7 +1034,7 @@ async function resolveArxivBatch(
       res = await fetchImpl(
         `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(chunk.join(","))}`,
         {
-          headers: { "user-agent": "research-mcp-eval/0.2" },
+          headers: { "user-agent": "sapho-eval/0.2" },
           signal: AbortSignal.timeout(12_000),
         },
       );
@@ -1712,13 +1712,28 @@ function classifyTraceAction(entry: ToolTraceEntry): ObservedRoute | "inspect" {
   const tool = entry.tool.toLowerCase().trim();
   const cmd = (entry.command ?? "").toLowerCase();
 
-  if (tool === "research_pulse" || tool === "pulse" || /\bresearch\s+pulse\b/.test(cmd)) {
+  if (
+    tool === "sapho_pulse" ||
+    tool === "research_pulse" ||
+    tool === "pulse" ||
+    /\b(?:sapho|research)\s+pulse\b/.test(cmd)
+  ) {
     return "pulse";
   }
-  if (tool === "research_brief" || tool === "brief" || /\bresearch\s+brief\b/.test(cmd)) {
+  if (
+    tool === "sapho_brief" ||
+    tool === "research_brief" ||
+    tool === "brief" ||
+    /\b(?:sapho|research)\s+brief\b/.test(cmd)
+  ) {
     return "brief";
   }
-  if (tool === "research_inspect" || tool === "inspect" || /\bresearch\s+inspect\b/.test(cmd)) {
+  if (
+    tool === "sapho_inspect" ||
+    tool === "research_inspect" ||
+    tool === "inspect" ||
+    /\b(?:sapho|research)\s+inspect\b/.test(cmd)
+  ) {
     return "inspect";
   }
   if (

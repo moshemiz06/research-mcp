@@ -169,7 +169,7 @@ export function formatTrendingOutput(output: TrendingOutput): string {
   }
 
   if (output.clusters.length === 0) {
-    lines.push("\nNo trending matches found for this filter. Try `research_search` with a broader timeframe.");
+    lines.push("\nNo trending matches found for this filter. Try `sapho search` with a broader timeframe.");
     return lines.join("\n");
   }
 
@@ -306,7 +306,7 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
   }
 
   if (pulse.clusters.length === 0) {
-    lines.push("\nNo fast matches found. Try `research brief` for a wider multi-source landscape sweep.");
+    lines.push("\nNo fast matches found. Try `sapho brief` for a wider multi-source landscape sweep.");
     return lines.join("\n");
   }
 
@@ -324,7 +324,7 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
     );
   }
   lines.push(
-    "\n_Fast check complete. Use `research inspect <id>` for exact details or `research brief` for a full categorized landscape._",
+    "\n_Fast check complete. Use `sapho inspect <id>` for exact details or `sapho brief` for a full categorized landscape._",
   );
   return lines.join("\n");
 }

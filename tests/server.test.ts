@@ -60,17 +60,17 @@ describe("MCP server protocol integration", () => {
       "find_related",
       "inspect_artifact",
       "list_sources",
-      "research_brief",
-      "research_pulse",
-      "research_search",
-      "research_trending",
+      "sapho_brief",
+      "sapho_pulse",
+      "sapho_search",
+      "sapho_trending",
     ]);
 
     const prompts = await client.listPrompts();
     expect(prompts.prompts.map((p) => p.name).sort()).toEqual(["prior_art_sweep", "radar_brief"]);
 
     const searchResult = await client.callTool({
-      name: "research_search",
+      name: "sapho_search",
       arguments: { query: "agent orchestration eval" },
     });
     const text = (searchResult.content as Array<{ type: string; text: string }>)[0]?.text ?? "";

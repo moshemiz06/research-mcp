@@ -119,11 +119,13 @@ describe("local usage telemetry & stats summary", () => {
     }
   });
 
-  it("respects RESEARCH_MCP_NO_LOG=1 and does not write anything", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "research-telemetry-nolog-"));
+  it("respects SAPHO_NO_LOG=1 and legacy RESEARCH_MCP_NO_LOG=1 and does not write anything", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sapho-telemetry-nolog-"));
     const logPath = join(dir, "usage.jsonl");
-    const prev = process.env.RESEARCH_MCP_NO_LOG;
-    process.env.RESEARCH_MCP_NO_LOG = "1";
+    const prevSapho = process.env.SAPHO_NO_LOG;
+    const prevLegacy = process.env.RESEARCH_MCP_NO_LOG;
+    delete process.env.RESEARCH_MCP_NO_LOG;
+    process.env.SAPHO_NO_LOG = "1";
     try {
       await recordUsage(
         {
@@ -138,9 +140,27 @@ describe("local usage telemetry & stats summary", () => {
         logPath,
       );
       expect(await readUsageLogs({ logPath })).toEqual([]);
+
+      delete process.env.SAPHO_NO_LOG;
+      process.env.RESEARCH_MCP_NO_LOG = "1";
+      await recordUsage(
+        {
+          surface: "cli",
+          command: "pulse",
+          query: "suppressed legacy query",
+          durationMs: 500,
+          resultCount: 1,
+          outputChars: 100,
+          topIds: [],
+        },
+        logPath,
+      );
+      expect(await readUsageLogs({ logPath })).toEqual([]);
     } finally {
-      if (prev === undefined) delete process.env.RESEARCH_MCP_NO_LOG;
-      else process.env.RESEARCH_MCP_NO_LOG = prev;
+      if (prevSapho === undefined) delete process.env.SAPHO_NO_LOG;
+      else process.env.SAPHO_NO_LOG = prevSapho;
+      if (prevLegacy === undefined) delete process.env.RESEARCH_MCP_NO_LOG;
+      else process.env.RESEARCH_MCP_NO_LOG = prevLegacy;
       await rm(dir, { recursive: true, force: true });
     }
   });

@@ -11,6 +11,7 @@ import type {
   SourceAdapter,
   SourceSearchResult,
 } from "../types.js";
+import { getSaphoEnv } from "../utils/env.js";
 import { fetchJson, formatError, truncateText } from "../utils/http.js";
 import {
   classifyUrl,
@@ -229,7 +230,7 @@ export class GitHubAdapter implements SourceAdapter {
         query.recency === "any" &&
         !comparisonQuery &&
         (query.deadlineMs === undefined || query.deadlineMs >= 3_500) &&
-        process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1";
+        getSaphoEnv("DISABLE_FRESH_SLOTS") !== "1";
 
       const freshCutoffIso = toIsoDate(new Date(Date.now() - 180 * 24 * 60 * 60 * 1000));
       const topicSlug =

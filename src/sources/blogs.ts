@@ -146,12 +146,12 @@ const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 function cacheFilePath(): string {
   const xdgCache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
-  return join(xdgCache, "research-mcp", "blogs-cache.json");
+  return join(xdgCache, "sapho", "blogs-cache.json");
 }
 
 function userFeedsPath(): string {
   const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-  return join(xdgConfig, "research-mcp", "feeds.json");
+  return join(xdgConfig, "sapho", "feeds.json");
 }
 
 const xmlParser = new XMLParser({

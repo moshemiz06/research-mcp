@@ -51,7 +51,7 @@ async function getRedditOAuthToken(): Promise<string> {
       headers: {
         authorization: `Basic ${basic}`,
         "content-type": "application/x-www-form-urlencoded",
-        "user-agent": "linux:research-mcp:0.1 (by /u/research_mcp)",
+        "user-agent": "linux:sapho:0.1 (by /u/sapho_cli)",
       },
       body: "grant_type=client_credentials",
       timeoutMs: 8_000,
@@ -162,7 +162,7 @@ async function searchRedditOAuth(query: SearchQuery): Promise<ResearchArtifact[]
     {
       headers: {
         authorization: `Bearer ${token}`,
-        "user-agent": "linux:research-mcp:0.1 (by /u/research_mcp)",
+        "user-agent": "linux:sapho:0.1 (by /u/sapho_cli)",
       },
       timeoutMs: 8_000,
     },
@@ -180,7 +180,7 @@ async function searchRedditViaArdia(query: SearchQuery): Promise<{
   artifacts: ResearchArtifact[];
   warning?: string;
 }> {
-  const sessionDir = await mkdtemp(join(tmpdir(), "research-mcp-reddit-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "sapho-reddit-"));
   const q = toLexicalQuery(query.query, 6) || query.query.trim();
   const sort = query.sort === "recent" ? "new" : query.sort === "popular" ? "top" : "relevance";
   const t =
@@ -362,7 +362,7 @@ async function inspectRedditThreadViaArdia(
   postId: string,
   maxChars: number,
 ): Promise<InspectionResult> {
-  const sessionDir = await mkdtemp(join(tmpdir(), "research-mcp-reddit-inspect-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "sapho-reddit-inspect-"));
   const threadUrl = `https://old.reddit.com/comments/${encodeURIComponent(postId)}/?sort=top`;
 
   const script = `
@@ -489,7 +489,7 @@ export async function inspectRedditThread(
     >(`https://oauth.reddit.com/comments/${encodeURIComponent(postId)}?limit=15&sort=top&raw_json=1`, {
       headers: {
         authorization: `Bearer ${token}`,
-        "user-agent": "linux:research-mcp:0.1 (by /u/research_mcp)",
+        "user-agent": "linux:sapho:0.1 (by /u/sapho_cli)",
       },
       timeoutMs: 10_000,
     });
@@ -558,7 +558,7 @@ export class RedditAdapter implements SourceAdapter {
         configured: false,
         backend: "ardia (opt-in via --sources reddit + inspect)",
         reason:
-          "Opt-in via --sources reddit and research inspect (or set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for automatic API search).",
+          "Opt-in via --sources reddit and sapho inspect (or set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for automatic API search).",
         domains: [...this.domains],
       };
     }

@@ -2,6 +2,8 @@ import { appendFile, mkdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { getSaphoEnv, isSaphoEnvTrue } from "./env.js";
+
 export type TelemetrySurface = "cli" | "mcp";
 export type TelemetryCommand = "pulse" | "brief" | "search" | "inspect" | "related" | "trending";
 
@@ -82,18 +84,18 @@ export interface UsageStatsSummary {
 }
 
 export function defaultUsageLogPath(): string {
-  const override = process.env.RESEARCH_MCP_LOG_PATH?.trim();
+  const override = getSaphoEnv("LOG_PATH")?.trim();
   if (override) return override;
   const xdgState = process.env.XDG_STATE_HOME?.trim() || join(homedir(), ".local", "state");
-  return join(xdgState, "research-mcp", "usage.jsonl");
+  return join(xdgState, "sapho", "usage.jsonl");
 }
 
 function isTelemetryDisabled(explicitPath?: string): boolean {
-  if (process.env.RESEARCH_MCP_NO_LOG === "1" || process.env.RESEARCH_MCP_NO_LOG === "true") {
+  if (isSaphoEnvTrue("NO_LOG")) {
     return true;
   }
   // Never pollute the real user log from Vitest unless a test explicitly targets a temp log path
-  if (process.env.VITEST === "true" && !explicitPath && !process.env.RESEARCH_MCP_LOG_PATH?.trim()) {
+  if (process.env.VITEST === "true" && !explicitPath && !getSaphoEnv("LOG_PATH")?.trim()) {
     return true;
   }
   return false;

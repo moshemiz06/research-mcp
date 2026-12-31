@@ -14,6 +14,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("[research-mcp] fatal:", err);
+  console.error("[sapho] fatal:", err);
   process.exit(1);
 });

@@ -201,25 +201,25 @@ function getVal(parsed: ParsedArgs, ...keys: string[]): string | undefined {
   return undefined;
 }
 
-const HELP_TEXT = `research — Autonomous multi-source research CLI & MCP server
+const HELP_TEXT = `sapho — Autonomous multi-source research CLI & MCP server
 
 Commands:
-  research pulse "<query>" [options]     Fast mode (System 1, ~1s): compact live reality-check snapshot
-  research brief "<query>" [options]     Slow mode (System 2): categorized landscape map (~20 items) +
+  sapho pulse "<query>" [options]        Fast mode (System 1, ~1s): compact live reality-check snapshot
+  sapho brief "<query>" [options]        Slow mode (System 2): categorized landscape map (~20 items) +
                                          deep dives on top 3 hits (boilerplate-stripped, token-budgeted)
-  research search "<query>" [options]    Fan-out search across GitHub, HF, arXiv, OpenReview,
+  sapho search "<query>" [options]       Fan-out search across GitHub, HF, arXiv, OpenReview,
                                          OpenAlex (+ Crossref fallback), Europe PMC, Blogs (RSS), LessWrong,
                                          Kaggle/Zenodo, StackExchange, YouTube, HN, Bluesky, npm/crates/PyPI
                                          (+ optional Reddit & X)
-  research trending [topic] [options]    Fresh HF Daily Papers, fast-moving GitHub repos, HN & Bluesky
-  research inspect <id-or-url> [...]     Deep-read 1-5 targets in parallel: repo README/--path, paper (+ PDF),
+  sapho trending [topic] [options]       Fresh HF Daily Papers, fast-moving GitHub repos, HN & Bluesky
+  sapho inspect <id-or-url> [...]        Deep-read 1-5 targets in parallel: repo README/--path, paper (+ PDF),
                                          HF model (+ config.json)/dataset, crates/npm/PyPI, YouTube (+ transcript),
                                          Zenodo/Kaggle, Reddit, HN
-  research related <id-or-url> [options] Citation/reference graph, linked code, discussions & similar repos
-  research cache clear                   Clear the shared on-disk response cache
-  research stats [--days 7|30|all] [--clear] Show local usage stats, follow-up rates & source reliability
-  research sources [--json]              List all sources, auth/backend status, and setup hints
-  research mcp                           Start the MCP server over stdio (same as \`research-mcp\`)
+  sapho related <id-or-url> [options]    Citation/reference graph, linked code, discussions & similar repos
+  sapho cache clear                      Clear the shared on-disk response cache
+  sapho stats [--days 7|30|all] [--clear] Show local usage stats, follow-up rates & source reliability
+  sapho sources [--json]                 List all sources, auth/backend status, and setup hints
+  sapho mcp                              Start the MCP server over stdio (same as \`sapho-mcp\`)
 
 Common options:
   -d, --domain <auto|ai|science|math|software|general>
@@ -272,17 +272,17 @@ export async function runCli(argv: string[]): Promise<void> {
     const sub = parsed.positionals[0] || "clear";
     if (sub === "clear") {
       await engine.clearCache();
-      console.log(asJson ? JSON.stringify({ cleared: true }) : "Cleared research-mcp response cache.");
+      console.log(asJson ? JSON.stringify({ cleared: true }) : "Cleared sapho response cache.");
       return;
     }
-    console.error("Usage: research cache clear");
+    console.error("Usage: sapho cache clear");
     process.exit(1);
   }
 
   if (cmd === "stats") {
     if (parsed.flags.has("--clear")) {
       await clearUsageLogs();
-      console.log(asJson ? JSON.stringify({ cleared: true }) : "Cleared local research usage log.");
+      console.log(asJson ? JSON.stringify({ cleared: true }) : "Cleared local sapho usage log.");
       return;
     }
     const rawDays = getVal(parsed, "--days");
@@ -308,7 +308,7 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "pulse") {
     const query = parsed.positionals.join(" ").trim();
     if (!query) {
-      console.error('Usage: research pulse "<query>" [--domain auto|ai|science|math|software|general] [--recency week|month|any] [--limit 8] [--no-cache] [--json]');
+      console.error('Usage: sapho pulse "<query>" [--domain auto|ai|science|math|software|general] [--recency week|month|any] [--limit 8] [--no-cache] [--json]');
       process.exit(1);
     }
     const started = Date.now();
@@ -354,7 +354,7 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "brief") {
     const query = parsed.positionals.join(" ").trim();
     if (!query) {
-      console.error('Usage: research brief "<query>" [--domain ...] [--inspect-top 3] [--max-chars 14000] [--with-x] [--json]');
+      console.error('Usage: sapho brief "<query>" [--domain ...] [--inspect-top 3] [--max-chars 14000] [--with-x] [--json]');
       process.exit(1);
     }
     const rawHandles = getVal(parsed, "--x-handles");
@@ -423,7 +423,7 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "search") {
     const query = parsed.positionals.join(" ").trim();
     if (!query) {
-      console.error('Usage: research search "<query>" [--domain auto|ai|science|math|software|general] [--with-x] [--json]');
+      console.error('Usage: sapho search "<query>" [--domain auto|ai|science|math|software|general] [--with-x] [--json]');
       process.exit(1);
     }
     const rawHandles = getVal(parsed, "--x-handles");
@@ -507,7 +507,7 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "inspect") {
     const targets = parsed.positionals.filter(Boolean);
     if (targets.length === 0) {
-      console.error("Usage: research inspect <id-or-url> [id2 ...] [--path dir/file] [--grep pattern] [--full] [--max-chars N] [--no-cache] [--json]");
+      console.error("Usage: sapho inspect <id-or-url> [id2 ...] [--path dir/file] [--grep pattern] [--full] [--max-chars N] [--no-cache] [--json]");
       process.exit(1);
     }
     const inspectOpts = {
@@ -577,7 +577,7 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "related") {
     const target = parsed.positionals[0];
     if (!target) {
-      console.error("Usage: research related <id-or-url> [--limit N] [--json]");
+      console.error("Usage: sapho related <id-or-url> [--limit N] [--json]");
       process.exit(1);
     }
     const started = Date.now();
@@ -602,13 +602,14 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
-  console.error(`Unknown command "${rawCmd}". Run \`research --help\` for usage.`);
+  console.error(`Unknown command "${rawCmd}". Run \`sapho --help\` for usage.`);
   process.exit(1);
 }
 
 const isDirect =
   process.argv[1]?.endsWith("/cli.js") ||
   process.argv[1]?.endsWith("/cli.ts") ||
+  process.argv[1]?.endsWith("/sapho") ||
   process.argv[1]?.endsWith("/research");
 
 if (isDirect) {

@@ -1,11 +1,11 @@
 {
-  "name": "research-mcp",
+  "name": "sapho",
   "version": "0.1.0",
-  "description": "Autonomous multi-source research MCP server for AI agents (GitHub, Hugging Face, arXiv, OpenAlex, Semantic Scholar, Hacker News, Bluesky, packages, and pluggable X/Twitter & Exa)",
+  "description": "Sapho: autonomous multi-source research CLI & MCP server for AI agents (GitHub, Hugging Face, arXiv, OpenAlex, Semantic Scholar, Hacker News, Bluesky, packages, and pluggable X/Twitter & Exa)",
   "type": "module",
   "bin": {
-    "research": "./dist/cli.js",
-    "research-mcp": "./dist/index.js"
+    "sapho": "./dist/cli.js",
+    "sapho-mcp": "./dist/index.js"
   },
   "main": "./dist/index.js",
   "files": [

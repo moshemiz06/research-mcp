@@ -184,13 +184,13 @@ const memoryDocCache = new Map<string, { updatedAt: number; entries: ParsedLlmsE
 
 function userDocsPath(): string {
   const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-  return join(xdgConfig, "research-mcp", "docs.json");
+  return join(xdgConfig, "sapho", "docs.json");
 }
 
 function docDiskCachePath(name: string): string {
   const xdgCache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  return join(xdgCache, "research-mcp", "docs-cache", `${slug}.json`);
+  return join(xdgCache, "sapho", "docs-cache", `${slug}.json`);
 }
 
 async function loadAllDocsSources(): Promise<DocsSourceConfig[]> {

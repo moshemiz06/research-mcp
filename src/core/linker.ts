@@ -6,6 +6,7 @@ import type {
   SortMode,
   SourceId,
 } from "../types.js";
+import { getSaphoEnv } from "../utils/env.js";
 import { dedupeLinks } from "../utils/identifiers.js";
 import {
   expandQueryConcepts,
@@ -330,7 +331,7 @@ function diversifyClusters(
     options.hasQuery &&
     options.sort === "relevance" &&
     targetCount >= 8 &&
-    process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1";
+    getSaphoEnv("DISABLE_FRESH_SLOTS") !== "1";
 
   const reservedFreshSlots = wantFreshReservation ? 2 : 0;
   const mainTarget = Math.max(1, targetCount - reservedFreshSlots);
