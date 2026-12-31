@@ -81,6 +81,51 @@ export const DEFAULT_BLOG_FEEDS: BlogFeedConfig[] = [
     url: "https://blog.cloudflare.com/rss/",
     tags: ["software", "systems", "infrastructure"],
   },
+  {
+    name: "PyTorch Blog",
+    url: "https://pytorch.org/blog/feed.xml",
+    tags: ["ai", "ml", "systems", "pytorch"],
+  },
+  {
+    name: "BAIR (Berkeley AI Research)",
+    url: "https://bair.berkeley.edu/blog/feed.xml",
+    tags: ["ai", "research", "rl"],
+  },
+  {
+    name: "Google Research Blog",
+    url: "https://research.google/blog/rss/",
+    tags: ["ai", "science", "research"],
+  },
+  {
+    name: "Meta Engineering",
+    url: "https://engineering.fb.com/feed/",
+    tags: ["ai", "software", "systems", "infrastructure"],
+  },
+  {
+    name: "Qwen Blog",
+    url: "https://qwenlm.github.io/blog/index.xml",
+    tags: ["ai", "open-weights", "research"],
+  },
+  {
+    name: "Import AI (Jack Clark)",
+    url: "https://importai.substack.com/feed",
+    tags: ["ai", "research", "policy"],
+  },
+  {
+    name: "SemiAnalysis",
+    url: "https://www.semianalysis.com/feed",
+    tags: ["ai", "hardware", "systems"],
+  },
+  {
+    name: "Julia Evans",
+    url: "https://jvns.ca/atom.xml",
+    tags: ["software", "systems", "linux"],
+  },
+  {
+    name: "matklad",
+    url: "https://matklad.github.io/feed.xml",
+    tags: ["software", "rust", "compilers", "systems"],
+  },
 ];
 
 interface CachedBlogEntry {

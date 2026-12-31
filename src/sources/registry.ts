@@ -1,15 +1,19 @@
 import type { AdapterStatus, DomainCategory, QueryIntent, SourceAdapter, SourceId } from "../types.js";
 import { ArxivAdapter } from "./arxiv.js";
+import { BenchmarksAdapter } from "./benchmarks.js";
 import { BlogsAdapter } from "./blogs.js";
 import { BlueskyAdapter } from "./bluesky.js";
 import { DatasetsAdapter } from "./datasets.js";
+import { DocsAdapter } from "./docs.js";
 import { EuropePmcAdapter } from "./europepmc.js";
 import { ExaAdapter } from "./exa.js";
 import { GitHubIssuesAdapter } from "./github-issues.js";
+import { GitHubReleasesAdapter } from "./github-releases.js";
 import { GitHubAdapter } from "./github.js";
 import { HackerNewsAdapter } from "./hackernews.js";
 import { HuggingFaceAdapter } from "./huggingface.js";
 import { LessWrongAdapter } from "./lesswrong.js";
+import { LobstersAdapter } from "./lobsters.js";
 import { OpenAlexAdapter } from "./openalex.js";
 import { OpenReviewAdapter } from "./openreview.js";
 import { PackagesAdapter } from "./packages.js";
@@ -27,6 +31,8 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "openreview",
     "openalex",
     "blogs",
+    "docs",
+    "benchmarks",
     "lesswrong",
     "datasets",
     "youtube",
@@ -60,6 +66,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "stackexchange",
     "openreview",
     "github",
+    "lobsters",
     "bluesky",
     "hackernews",
     "x",
@@ -69,9 +76,11 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
   software: [
     "github",
     "packages",
-    "arxiv",
+    "docs",
     "blogs",
     "hackernews",
+    "lobsters",
+    "arxiv",
     "youtube",
     "reddit",
     "stackexchange",
@@ -86,10 +95,12 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
     "openreview",
     "openalex",
     "blogs",
+    "docs",
     "datasets",
     "lesswrong",
     "youtube",
     "hackernews",
+    "lobsters",
     "reddit",
     "bluesky",
     "packages",
@@ -136,10 +147,13 @@ export function inferIntent(query: string): Exclude<QueryIntent, "auto"> {
 const INTENT_SOURCE_SETS: Record<Exclude<QueryIntent, "auto" | "exploratory">, SourceId[]> = {
   release_bug: [
     "github",
+    "github_releases",
     "github_issues",
+    "docs",
     "packages",
     "blogs",
     "hackernews",
+    "lobsters",
     "reddit",
     "stackexchange",
     "bluesky",
@@ -147,6 +161,7 @@ const INTENT_SOURCE_SETS: Record<Exclude<QueryIntent, "auto" | "exploratory">, S
     "exa",
   ],
   benchmark_eval: [
+    "benchmarks",
     "huggingface",
     "datasets",
     "github",
@@ -162,6 +177,7 @@ const INTENT_SOURCE_SETS: Record<Exclude<QueryIntent, "auto" | "exploratory">, S
   ],
   community_consensus: [
     "hackernews",
+    "lobsters",
     "bluesky",
     "reddit",
     "lesswrong",
@@ -192,6 +208,7 @@ export class SourceRegistry {
     const list: SourceAdapter[] = customAdapters ?? [
       new GitHubAdapter(),
       new GitHubIssuesAdapter(),
+      new GitHubReleasesAdapter(),
       new HuggingFaceAdapter(),
       new ArxivAdapter(),
       new OpenReviewAdapter(),
@@ -200,9 +217,12 @@ export class SourceRegistry {
       new SemanticScholarAdapter(),
       new LessWrongAdapter(),
       new DatasetsAdapter(),
+      new BenchmarksAdapter(),
       new StackExchangeAdapter(),
       new BlogsAdapter(),
+      new DocsAdapter(),
       new HackerNewsAdapter(),
+      new LobstersAdapter(),
       new BlueskyAdapter(),
       new PackagesAdapter(),
       new YouTubeAdapter(),
@@ -264,11 +284,11 @@ export class SourceRegistry {
       // (like github_issues for release_bug or datasets/huggingface for benchmark_eval).
       const mandatoryForIntent = new Set<SourceId>(
         resolvedIntent === "release_bug"
-          ? ["github", "github_issues", "packages", "blogs", "hackernews"]
+          ? ["github", "github_releases", "github_issues", "docs", "packages", "blogs", "hackernews", "lobsters"]
           : resolvedIntent === "benchmark_eval"
-            ? ["huggingface", "datasets", "github", "arxiv"]
+            ? ["benchmarks", "huggingface", "datasets", "github", "arxiv"]
             : resolvedIntent === "community_consensus"
-              ? ["hackernews", "bluesky", "blogs", "github"]
+              ? ["hackernews", "lobsters", "bluesky", "blogs", "github"]
               : ["arxiv", "openalex", "openreview", "semanticscholar"],
       );
       candidateIds = intentIds.filter(

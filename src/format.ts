@@ -327,6 +327,8 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
 }
 
 function landscapeCategory(c: ClusteredResult): string {
+  if (c.primary.source === "docs") return "Official Docs & Changelogs";
+  if (c.primary.source === "benchmarks") return "Live Benchmarks & Leaderboards";
   if (c.primary.source === "blogs") return "Engineering Blogs & Writeups";
   switch (c.primary.kind) {
     case "paper":
@@ -351,6 +353,8 @@ const LANDSCAPE_BUCKET_ORDER = [
   "Papers & Preprints",
   "Open-Source Code & Packages",
   "Models & Datasets",
+  "Live Benchmarks & Leaderboards",
+  "Official Docs & Changelogs",
   "Engineering Blogs & Writeups",
   "Talks, Videos & Community Discussions",
 ];
