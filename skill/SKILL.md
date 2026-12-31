@@ -45,7 +45,7 @@ research sources
 
 ## Sources & Follow-Up Tactics (Aim for 1–3 Total Calls)
 
-- **Active by default (zero keys):** GitHub, Hugging Face (all-time Papers, Models + `config.json`, Datasets, Spaces, Collections), arXiv, OpenReview (with peer reviews), OpenAlex (+ Crossref fallback), Europe PMC (PubMed + bioRxiv + medRxiv), curated Engineering & AI Blogs, LessWrong / Alignment Forum, Kaggle & Zenodo datasets, StackExchange, YouTube (talks, chapters & transcripts), Hacker News, Bluesky, and npm / crates.io / PyPI.
+- **Active by default (zero keys):** GitHub (repos, releases & discussions), Hugging Face (all-time Papers, Models + `config.json`, Datasets, Spaces, Collections), arXiv, OpenReview (with peer reviews), OpenAlex (+ Crossref fallback), Europe PMC (PubMed + bioRxiv + medRxiv), Live Model Benchmarks (SWE-bench + LiveBench), Official Tech & AI Docs (`llms.txt` for Anthropic, OpenAI, HF, GitHub, Cloudflare, DuckDB, Svelte, Vite, Bun, etc.), 20 curated Engineering & Lab Blogs, LessWrong / Alignment Forum, Kaggle & Zenodo datasets, StackExchange, YouTube (talks, chapters & transcripts), Hacker News, Lobste.rs, Bluesky, and npm / crates.io / PyPI.
 - **Opt-in when community debate or issues matter:** `--with-x` (X/Twitter), `--sources reddit`, `--sources github_issues`.
 - **Named open-source tools & GitHub projects:** When evaluating whether an external tool or repo can help, start with `research` (`pulse`, `brief`, or `inspect`) before falling back to web search + `gh api`.
 - **Keep lexical queries concise:** Use **2–5 high-signal terms** (not 8-word keyword soup) so lexical sources like GitHub, HN, arXiv, and Bluesky return high-recall hits.

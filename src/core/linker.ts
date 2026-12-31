@@ -33,6 +33,9 @@ const SOURCE_RICHNESS: Record<SourceId, number> = {
   github: 11,
   openreview: 11,
   arxiv: 10,
+  benchmarks: 10,
+  docs: 10,
+  github_releases: 10,
   openalex: 9,
   europepmc: 9,
   semanticscholar: 9,
@@ -45,6 +48,7 @@ const SOURCE_RICHNESS: Record<SourceId, number> = {
   youtube: 7,
   reddit: 7,
   exa: 7,
+  lobsters: 7,
   hackernews: 6,
   x: 5,
   bluesky: 5,
@@ -461,7 +465,9 @@ export function extractKeyPeople(
     const allMembers = [cluster.primary, ...cluster.corroborations];
 
     for (const member of allMembers) {
-      if (member.source === "blogs") continue;
+      if (member.source === "blogs" || member.source === "docs" || member.source === "benchmarks") {
+        continue;
+      }
       for (const rawAuthor of member.authors) {
         const cleaned = rawAuthor.replace(/^@/, "").trim();
         if (cleaned.length < 3 || cleaned.length > 60) continue;

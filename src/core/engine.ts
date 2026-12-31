@@ -593,11 +593,11 @@ export class ResearchEngine {
     const limit = Math.min(Math.max(params.limit ?? 8, 3), 12);
 
     const fastSourcesByDomain: Record<Exclude<DomainCategory, "auto">, SourceId[]> = {
-      ai: ["github", "huggingface", "arxiv", "packages", "blogs", "youtube", "hackernews", "bluesky"],
-      software: ["github", "packages", "blogs", "youtube", "hackernews", "bluesky", "arxiv"],
+      ai: ["github", "huggingface", "arxiv", "packages", "blogs", "docs", "benchmarks", "youtube", "hackernews", "bluesky"],
+      software: ["github", "packages", "docs", "blogs", "youtube", "hackernews", "lobsters", "bluesky", "arxiv"],
       science: ["arxiv", "europepmc", "github", "huggingface", "blogs"],
       math: ["arxiv", "stackexchange", "github"],
-      general: ["github", "huggingface", "arxiv", "packages", "blogs", "youtube", "hackernews", "bluesky"],
+      general: ["github", "huggingface", "arxiv", "packages", "blogs", "docs", "youtube", "hackernews", "lobsters", "bluesky"],
     };
 
     const resolvedDomain = domain === "auto" ? inferDomain(params.query) : domain;
