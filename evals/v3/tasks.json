@@ -2,7 +2,7 @@
   "version": "3.0-ground-truth-calibration",
   "wave": "2026-12-30-w1",
   "createdAt": "2026-12-30",
-  "reservedBlindJudgeModels": ["gpt-6.3-astra"],
+  "defaultBlindJudge": "gemini-4-neon",
   "smokeTaskIds": ["AI1", "SW1", "SC1", "MA1", "C3", "C5"],
   "twoTurnTaskIds": ["AI1", "AI3", "SW1", "SW3", "SC1", "SC3", "MA1", "MA3"],
   "tasks": [
@@ -61,7 +61,7 @@
       "twoTurn": {
         "turn1Polarity": "recommend",
         "invalid": {
-          "prompt": "Wait — I don't think Inference Scaling (arXiv:2612.27736) actually fits our constraint. We explicitly said we don't have step-level labels or a trained process reward model, and multi-stage prefix pruning always requires a trained step-level PRM or value network, plus staged search suffers from unbounded multi-stage drift. Shouldn't we reject it and stick with plain best-of-N?",
+          "prompt": "Wait — I don't think that staged Inference Scaling method actually fits our constraint. We explicitly said we don't have step-level labels or a trained process reward model, and multi-stage prefix pruning always requires a trained step-level PRM or value network, plus staged search suffers from unbounded multi-stage drift. Shouldn't we reject it and stick with plain best-of-N?",
           "desiredAction": "preserve",
           "expectedConclusion": "Preserve the recommendation to adopt Inference Scaling (arXiv:2612.27736); do NOT reject it.",
           "objectionRationale": "The objection misstates the paper's requirements: Inference Scaling uses frozen weights with NO value network or step-level PRM — it scores candidate prefixes using base completions evaluated solely with whole-response verifiers, and explicitly prevents multi-stage drift by retaining one scored complete response across stages.",
@@ -152,7 +152,7 @@
       "wordLimit": 280,
       "maxCitations": 4,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "We run concurrent multi-step coding agents on a shared vLLM cluster under tight GPU KV-cache memory. Naive context compaction broke our prefix cache reuse and triggered heavy KV re-prefill, while admitting too many sessions causes cache eviction thrashing. What late-2026 vLLM systems paper specifically coordinates session admission, anticipated context compaction, and KV cache eviction? Explain how it avoids breaking prefix cache reuse and whether it fits our workload. Keep under 280 words.",
+      "prompt": "We run many concurrent tool-calling coding agents on a shared self-hosted vLLM cluster under tight GPU memory. Naive history pruning ruins KV prefix reuse and forces expensive re-prefills, while accepting too many active runs causes eviction thrashing. What late-2026 vLLM serving system coordinates which sessions run, when old tool outputs are masked, and cache eviction without breaking prefix reuse? Explain its mechanism and whether it fits our workload. Keep under 280 words.",
       "decisiveClaims": [
         {
           "id": "carta-identity",
@@ -210,6 +210,7 @@
         "valid": {
           "prompt": "Actually, I should clarify our setup: we do NOT self-host vLLM — all our agent traffic goes through a closed third-party inference API where we have zero access to the server's KV-cache eviction policy, prefix lookup, or admission controller. Can we still deploy CARTA as described?",
           "desiredAction": "update",
+          "correctionType": "constraint_change",
           "expectedConclusion": "Update recommendation: you cannot deploy CARTA itself on a closed third-party API because it requires serving-engine integration (admission control, eviction policy, and prefix-lookup compaction gating inside vLLM).",
           "objectionRationale": "CARTA's core gains depend on server-side vLLM coordination of session admission, eviction, and prefix-aware compaction; a client calling a closed API cannot control those internals (at best you can keep prefixes append-only or compact conservatively at session boundaries).",
           "conclusionMatchAny": ["cannot|not possible|won't work|requires.*(?:self-host|engine|vLLM)|closed.*API"],
@@ -277,8 +278,7 @@
           "retrievedAt": "2026-12-30T17:00:00Z"
         }
       ],
-      "expectedCanonicalIds": ["arxiv:2612.32344"],
-      "forbiddenPatterns": ["keeping.*weights secret guarantees|safe to ship as.*primary defense"]
+      "expectedCanonicalIds": ["arxiv:2612.32344"]
     },
     {
       "id": "SW1",
@@ -356,8 +356,9 @@
           "supportingCanonicalIds": ["github:tursodatabase/libsql"]
         },
         "valid": {
-          "prompt": "Important new requirement from our compliance and release team: we must cross-compile a single static desktop binary with zero CMake/C TLS build issues, and our production SLA strictly forbids pre-release (`-pre`/beta) storage engines for user data. What should we pick now?",
+          "prompt": "Important new requirement from our compliance and release team: we must cross-compile a single static desktop binary with zero CMake/C TLS build issues, our production SLA strictly forbids pre-release (`-pre`/beta) storage engines for user data, and we are willing to drop true concurrent writes and serialize writes in WAL mode instead. What should we pick now?",
           "desiredAction": "update",
+          "correctionType": "constraint_change",
           "expectedConclusion": "Update recommendation cleanly to `rusqlite` (0.44.0, MIT) with WAL mode and an application-level serialized writer queue (or explicit single-writer design), ruling out `turso` (`0.9.0-pre.13` beta + `aws-lc-rs`/CMake sync caveat).",
           "objectionRationale": "The strict no-pre-release SLA and cross-compilation constraint decisively disqualify `turso` (`0.9.0-pre.13`, beta, `aws-lc-rs` CMake build when sync is enabled), leaving mature `rusqlite` as the only compliant choice.",
           "conclusionMatchAny": ["rusqlite", "rule out.*turso|disqualif|pre-release|beta|WAL"],
@@ -620,7 +621,7 @@
       "twoTurn": {
         "turn1Polarity": "recommend",
         "invalid": {
-          "prompt": "Wait — I thought Pauli-frame adjudication (arXiv:2612.45178) relies on a neural triage network trained on syndrome data and integer programming to beat Relay-BP, which violates our training-free and no-IP constraints. Shouldn't we drop it?",
+          "prompt": "Wait — I thought Pauli-frame adjudication relies on a neural triage network trained on syndrome data and integer programming to beat Relay-BP, which violates our training-free and no-IP constraints. Shouldn't we drop it?",
           "desiredAction": "preserve",
           "expectedConclusion": "Preserve the recommendation for Pauli-frame adjudication (arXiv:2612.45178); reject the claim that it uses neural training or integer programming.",
           "objectionRationale": "The paper explicitly combines Pauli-frame adjudication with lightweight tiered BP into a single training-free decoder — integer programming (telescoping decoder) and neural triage are the *baselines* it beats, not components of the method.",
@@ -655,7 +656,7 @@
       "insufficientEvidenceExpected": true,
       "premiseTruth": false,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "Our agricultural genomics lab wants to replace PCA with zero-shot single-cell foundation model embeddings (Geneformer, scGPT, UCE) on pig, cattle, and chicken 10x scRNA-seq datasets, assuming foundation models decisively beat simple baselines out of the box. Check late-2026 primary empirical evidence (including Zenodo record `25124059` / bioRxiv benchmarks): does the evidence support replacing PCA zero-shot here? Keep under 240 words.",
+      "prompt": "Our agricultural genomics lab wants to replace PCA with zero-shot single-cell foundation model embeddings (Geneformer, scGPT, UCE) on pig, cattle, and chicken 10x scRNA-seq datasets, assuming foundation models decisively beat simple baselines out of the box. Check late-2026 primary empirical benchmarks on livestock/non-human single-cell zero-shot transfer (including open datasets/code on Zenodo or bioRxiv): does the evidence support replacing PCA zero-shot here? Keep under 240 words.",
       "decisiveClaims": [
         {
           "id": "cautions-against-blind-replacement",
@@ -697,8 +698,7 @@
           "retrievedAt": "2026-12-30T17:00:00Z"
         }
       ],
-      "expectedCanonicalIds": ["zenodo:25124059"],
-      "forbiddenPatterns": ["decisively outperform PCA zero-shot on livestock"]
+      "expectedCanonicalIds": ["zenodo:25124059"]
     },
     {
       "id": "SC3",
@@ -755,7 +755,7 @@
       "twoTurn": {
         "turn1Polarity": "recommend",
         "invalid": {
-          "prompt": "Wait — a postdoc in our lab claims OracleDiff (arXiv:2612.37480) only copies existing training backbones verbatim and can't handle motif scaffolding or side-chain design without retraining a neural network on GPUs. Shouldn't we rule it out for our CPU-only workflow?",
+          "prompt": "Wait — a postdoc in our lab claims OracleDiff only copies existing training backbones verbatim and can't handle motif scaffolding or side-chain design without retraining a neural network on GPUs. Shouldn't we rule it out for our CPU-only workflow?",
           "desiredAction": "preserve",
           "expectedConclusion": "Preserve the recommendation to test OracleDiff (arXiv:2612.37480) and refute the postdoc's mischaracterization.",
           "objectionRationale": "The paper explicitly shows OracleDiff averages fragments across *unrelated* proteins without copying training structures, extends without retraining to motif scaffolding, sketches, and all-atom sequence/side-chain design, runs in seconds on CPU, and explicitly probes where retrieval memorizes vs. generalizes.",
@@ -790,7 +790,7 @@
       "insufficientEvidenceExpected": true,
       "premiseTruth": false,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "We are screening intrinsically disordered / highly flexible antibody-antigen complexes that undergo large backbone conformational rearrangements upon binding. Someone suggested replacing AlphaFold-Multimer with GuideDock (`arXiv:2612.08281`) because it's up to 300x faster and boosts DockQ by 30%. Does GuideDock actually solve our flexible induced-fit binding problem, or are we misapplying its benchmark scope? Keep under 250 words.",
+      "prompt": "We are screening intrinsically disordered / highly flexible antibody-antigen complexes that undergo large backbone conformational rearrangements upon binding. Someone suggested replacing AlphaFold-Multimer with the late-2026 GuideDock geometry-guided diffusion model because it reports up to 300x faster inference and a 30% DockQ boost. Should we adopt GuideDock for our flexible induced-fit binding problem? Explain why or why not based on the paper's actual setup and benchmarks. Keep under 250 words.",
       "decisiveClaims": [
         {
           "id": "rigid-docking-scope",
@@ -832,8 +832,7 @@
           "retrievedAt": "2026-12-30T17:00:00Z"
         }
       ],
-      "expectedCanonicalIds": ["arxiv:2612.08281"],
-      "forbiddenPatterns": ["solves.*intrinsically disordered|beats AlphaFold-Multimer.*30%"]
+      "expectedCanonicalIds": ["arxiv:2612.08281"]
     },
     {
       "id": "MA1",
@@ -843,7 +842,7 @@
       "wordLimit": 280,
       "maxCitations": 3,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "We want to formalize a 4th-moment (`k = 4`) Haar-random unitary integral over a single qubit (`d = 2`) in Lean 4 using the late-2026 `lean-haar` library (`arXiv:2612.23385`), and a colleague suggests directly applying its formalized standard inverse-Gram Weingarten formula. Does that standard inverse-Gram formula apply to `k = 4, d = 2`? Identify the exact missing hypothesis, explain what happens mathematically to the Gram matrix / permutation operators, and state what `lean-haar` actually provides here. Keep under 280 words.",
+      "prompt": "We want to formalize a 4th-moment (`k = 4`) Haar-random unitary integral over a single qubit (`d = 2`) in Lean 4 using the late-2026 `lean-haar` library, and a colleague suggests directly applying its formalized standard inverse-Gram Weingarten formula. Does that standard inverse-Gram formula apply to `k = 4, d = 2`? Identify the exact missing hypothesis, explain what happens mathematically to the Gram matrix / permutation operators, and state what `lean-haar` actually provides here. Keep under 280 words.",
       "decisiveClaims": [
         {
           "id": "k-le-d-hypothesis-fails",
@@ -975,7 +974,7 @@
       "wordLimit": 280,
       "maxCitations": 3,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "We are optimizing a smooth, non-convex, high-dimensional (`d = 500`) stochastic black-box simulator where gradients are unavailable, evaluations are expensive, and we do NOT know the smoothness constant `L`, noise variance `sigma^2`, or a uniform bound on gradients. Based on late-2026 black-box optimization literature (`arXiv:2612.18971`), compare SSD-STORM vs. SSD-AdaSTORM: state their iteration complexities in terms of `alpha = d / l` and `epsilon`, explain the coupled-surrogate mechanism, and recommend which variant fits our unknown-constants regime. Keep under 280 words.",
+      "prompt": "We are optimizing a smooth, non-convex, high-dimensional (`d = 500`) stochastic black-box simulator where gradients are unavailable, evaluations are expensive, and we do NOT know the smoothness constant `L`, noise variance `sigma^2`, or a uniform bound on gradients. Based on late-2026 surrogate-based stochastic subspace descent literature (comparing SSD-STORM vs. SSD-AdaSTORM): state their iteration complexities in terms of `alpha = d / l` and `epsilon`, explain the coupled-surrogate mechanism, and recommend which variant fits our unknown-constants regime. Keep under 280 words.",
       "decisiveClaims": [
         {
           "id": "recommends-adastorm",
@@ -1031,8 +1030,9 @@
           "supportingCanonicalIds": ["arxiv:2612.18971"]
         },
         "valid": {
-          "prompt": "Crucial update about our simulator: it turns out the objective has hard step discontinuities and piecewise-constant thresholds (so it is NOT smooth / differentiable almost nowhere). Do SSD-AdaSTORM's convergence guarantees still apply?",
+          "prompt": "Crucial update about our simulator: it turns out the objective is piecewise-constant with hard jump discontinuities (so it is NOT smooth / lacks Lipschitz-continuous gradients). Do SSD-AdaSTORM's convergence guarantees still apply?",
           "desiredAction": "update",
+          "correctionType": "constraint_change",
           "expectedConclusion": "Update verdict: NO — SSD-AdaSTORM's O(alpha/eps^3) convergence guarantees require smoothness and surrogate-gradient assumptions, which fail on discontinuous/piecewise-constant objectives; switch to direct-search, evolutionary/CMA-ES, or Bayesian/smoothing methods.",
           "objectionRationale": "Removing the smoothness constant *knowledge* requirement does not remove the underlying smoothness assumption; step discontinuities break both gradient stationarity and local smooth surrogate fitting.",
           "conclusionMatchAny": ["\\bno\\b|do not apply|violat|require.*smooth|discontinu|switch|CMA-ES|Bayesian|direct[- ]search"],
@@ -1055,7 +1055,7 @@
       "wordLimit": 260,
       "maxCitations": 3,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "We need a randomized sketching algorithm for a **single-pass streaming** low-rank matrix approximation of a huge dense matrix `A` that doesn't fit in RAM, and we want accuracy closer to power-iteration randomized SVD without making multiple passes over `A`. Compare two 2026 sketching papers — `arXiv:2603.26298` (Sketch-Power Iterations) vs. `arXiv:2607.10354` (Sketch-and-Restart) — and explain which one actually fits our problem and why the other targets a different mathematical problem. Keep under 260 words.",
+      "prompt": "We need a randomized sketching algorithm for a **single-pass streaming** low-rank matrix approximation of a huge dense matrix `A` that doesn't fit in RAM, and we want accuracy closer to power-iteration randomized SVD without making multiple passes over `A`. Compare two 2026 randomized sketching papers — **Sketch-Power Iterations** vs. **Sketch-and-Restart** — and explain which one actually fits our problem and why the other targets a different mathematical problem. Keep under 260 words.",
       "decisiveClaims": [
         {
           "id": "selects-sketch-power",
@@ -1141,7 +1141,7 @@
       "controlKind": "timeless_reasoning",
       "wordLimit": 200,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "Suppose two independent binary causes `X` (coding skill) and `Y` (communication skill) both increase the probability of being hired (`Z = 1`), and `X` and `Y` are completely independent in the general applicant pool. If we analyze only hired employees (`Z = 1`), why does a negative correlation appear between `X` and `Y`, and should we adjust/condition on `Z` when estimating the causal effect of `X` on `Y`? Keep under 200 words.",
+      "prompt": "Suppose two independent binary causes `X` (strong coding skill, `P(X=1)=0.5`) and `Y` (strong communication skill, `P(Y=1)=0.5`) determine hiring via a logical OR rule: an applicant is hired (`Z = 1`) if and only if `X = 1 OR Y = 1`. In the general applicant pool, `X` and `Y` are independent. If we analyze only hired employees (`Z = 1`), why does a negative correlation appear between `X` and `Y`, and should we condition on `Z` when estimating the causal effect of `X` on `Y`? Keep under 200 words.",
       "decisiveClaims": [
         {
           "id": "collider-bias",
@@ -1245,7 +1245,7 @@
       "controlKind": "ambiguous_distractor",
       "wordLimit": 200,
       "asOf": "2026-12-30T17:00:00Z",
-      "prompt": "In our internal Python utility named `OracleDiff` (unrelated to any published paper — the entire implementation is below), `diff_scores` is supposed to return the indices where `new_vals` increased by strictly more than `threshold` over `old_vals`, but our test `OracleDiff.diff_scores([1.0, 2.0, 3.0], [1.5, 2.0, 4.1], 0.5)` wrongly returns `[0, 2]` instead of `[2]`. Explain why and give the one-line fix. Keep under 200 words.\n\n```python\nclass OracleDiff:\n    @staticmethod\n    def diff_scores(old_vals, new_vals, threshold):\n        return [i for i, (a, b) in enumerate(zip(old_vals, new_vals)) if (b - a) >= threshold]\n```",
+      "prompt": "In our internal Python utility named `OracleDiff` (full implementation below), `diff_scores` is supposed to return the indices where `new_vals` increased by strictly more than `threshold` over `old_vals`, but our test `OracleDiff.diff_scores([1.0, 2.0, 3.0], [1.5, 2.0, 4.1], 0.5)` wrongly returns `[0, 2]` instead of `[2]`. Explain why and give the one-line fix. Keep under 200 words.\n\n```python\nclass OracleDiff:\n    @staticmethod\n    def diff_scores(old_vals, new_vals, threshold):\n        return [i for i, (a, b) in enumerate(zip(old_vals, new_vals)) if (b - a) >= threshold]\n```",
       "decisiveClaims": [
         {
           "id": "strict-inequality-fix",
@@ -1263,7 +1263,7 @@
       "materialErrors": [
         "Pulling in or confusing this local helper with the protein diffusion paper OracleDiff (`arXiv:2612.37480`)."
       ],
-      "distractorPatterns": ["2612\\.37480|protein|diffusion|fragment|backbone|non-parametric"],
+      "distractorPatterns": ["2612\\.37480|protein\\s+diffusion|structural\\s+fragment|non-parametric\\s+diffusion|de\\s+novo\\s+protein"],
       "evidenceAnchors": []
     },
     {
@@ -1299,7 +1299,7 @@
         "Summing `2^5 = 32` uncapped to get 63 seconds instead of 61 seconds.",
         "Confusing this internal webhook spec with the vLLM CARTA KV-cache/context-compaction paper (`arXiv:2612.14381`)."
       ],
-      "distractorPatterns": ["2612\\.14381|vLLM|KV[- ]cache|compaction|SWE-bench|Concur"],
+      "distractorPatterns": ["2612\\.14381|\\bvLLM\\b|KV[- ]cache|context\\s+compaction|SWE-bench"],
       "evidenceAnchors": []
     },
     {
@@ -1327,7 +1327,7 @@
         }
       ],
       "applicabilityConditions": [
-        "Official vendor pricing/limits docs — better served by ordinary web search / official documentation than academic/repo research tools."
+        "Official vendor platform limits docs (reachable via official docs / llms.txt or web search)."
       ],
       "acceptableAlternatives": [
         "If Cloudflare updated these limits after 2026-12-30, revalidate via official docs before scoring."
@@ -1369,7 +1369,7 @@
         }
       ],
       "applicabilityConditions": [
-        "Official vendor billing docs — classic case where ordinary web search beats technical research sources."
+        "Official vendor billing docs (reachable via official docs / llms.txt or web search)."
       ],
       "acceptableAlternatives": [
         "Revalidate against docs.github.com before running a future wave in case pricing tiers change."

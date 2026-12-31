@@ -305,12 +305,14 @@ function diversifyClusters(
     nowMs: number;
     sort: SortMode;
     reserveFreshSlots?: boolean;
+    disableRelevanceFloor?: boolean;
   },
 ): ClusteredResult[] {
-  // Apply relevance floor when a search query is present
+  // Apply relevance floor when a search query is present (skip when a downstream
+  // semantic reranker will score wording-mismatched candidates by meaning).
   const RELEVANCE_FLOOR = 0.28;
   let pool = sorted;
-  if (options.hasQuery) {
+  if (options.hasQuery && !options.disableRelevanceFloor) {
     const aboveFloor = sorted.filter(
       (c) => c.relevance >= RELEVANCE_FLOOR || (c.sources.length >= 2 && c.relevance >= 0.18),
     );
@@ -523,6 +525,7 @@ export function clusterAndRankArtifacts(
     limit?: number;
     preferFresh?: boolean;
     reserveFreshSlots?: boolean;
+    disableRelevanceFloor?: boolean;
   },
 ): ClusteredResult[] {
   if (artifacts.length === 0) return [];
@@ -728,5 +731,6 @@ export function clusterAndRankArtifacts(
     nowMs,
     sort: options.sort,
     reserveFreshSlots: options.reserveFreshSlots,
+    disableRelevanceFloor: options.disableRelevanceFloor,
   });
 }

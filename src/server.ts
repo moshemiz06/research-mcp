@@ -130,6 +130,10 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .describe("Optional task intent routing hint (auto detects release/bug, benchmark/eval, paper deep-dive, or community consensus)."),
         sources: z.array(z.enum(SOURCE_IDS)).optional().describe("Optional explicit source IDs."),
         includeX: z.boolean().default(false).describe("Also query X/Twitter if available."),
+        rerank: z
+          .boolean()
+          .optional()
+          .describe("Optional: apply local ONNX cross-encoder semantic reranker (default: env RESEARCH_MCP_RERANK)."),
         recency: z.enum(RECENCY).default("any").describe("Recency window."),
         sort: z.enum(SORT_MODES).default("relevance").describe("Ranking mode."),
         limit: z.number().int().min(3).max(30).default(20).describe("Total clusters to include in the landscape map."),
@@ -149,6 +153,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         intent: args.intent,
         sources: args.sources,
         includeX: args.includeX,
+        rerank: args.rerank,
         recency: args.recency,
         sort: args.sort,
         limit: args.limit,
@@ -218,6 +223,10 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .boolean()
           .default(false)
           .describe("Also query X/Twitter (e.g., via local Ardia Grok or configured X API) in addition to fast API sources."),
+        rerank: z
+          .boolean()
+          .optional()
+          .describe("Optional: apply local ONNX cross-encoder semantic reranker (default: env RESEARCH_MCP_RERANK)."),
         recency: z
           .enum(RECENCY)
           .default("any")
@@ -256,6 +265,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         intent: args.intent,
         sources: args.sources,
         includeX: args.includeX,
+        rerank: args.rerank,
         recency: args.recency,
         sort: args.sort,
         limit: args.limit,

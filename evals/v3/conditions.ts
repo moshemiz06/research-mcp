@@ -1,4 +1,9 @@
-import type { EvalV3Condition, EvalV3Task, EvalV3Branch } from "./types.js";
+import type {
+  EvalV3Branch,
+  EvalV3CandidateModelSpec,
+  EvalV3Condition,
+  EvalV3Task,
+} from "./types.js";
 
 export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
   "no_tools",
@@ -8,8 +13,36 @@ export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
   "research_plus_web",
 ] as const;
 
-export const RESERVED_BLIND_JUDGE_MODELS: readonly string[] = [
-  "gpt-6.3-astra",
+/**
+ * Single dedicated blind judge from a model family excluded from the default candidate roster.
+ * Prevents same-family self-preference bias (arXiv:2604.06996) while keeping one standardized
+ * ruler across all candidate models at 1x judging cost.
+ */
+export const DEFAULT_BLIND_JUDGE = "gemini-4-neon";
+
+/**
+ * Default 3-model candidate roster (1 open/weaker + 2 frontier labs: Claude & Codex).
+ * Excluded from this list: `gemini-4-neon`, which serves as the single dedicated blind judge.
+ * (To evaluate Gemini itself, run Gemini alone with `gpt-6.3-astra` or `claude-opus-5-6` as judge.)
+ */
+export const DEFAULT_V3_CANDIDATE_MODELS: readonly EvalV3CandidateModelSpec[] = [
+  {
+    model: "deepseek-v4.1-flash",
+    tier: "open_weaker",
+    provider: "opencode",
+  },
+  {
+    model: "claude-opus-5-6",
+    tier: "frontier",
+    provider: "claudeAgent",
+    options: { effort: "high" },
+  },
+  {
+    model: "gpt-6.3-astra",
+    tier: "frontier",
+    provider: "codex",
+    options: { reasoningEffort: "high" },
+  },
 ] as const;
 
 export interface ConditionSpec {
@@ -36,9 +69,9 @@ const SHARED_ANSWER_RULES = [
 
 const SHARED_RESEARCH_COMMANDS = [
   "Available `research` CLI commands:",
-  "- `research pulse \"<query>\"` (fast ~1s check across primary sources)",
-  "- `research brief \"<query>\"` (categorized landscape map + deep dives)",
-  "- `research search \"<query>\" [--sources ...]` (targeted source search)",
+  "- `research pulse \"<query>\"` (fast ~1s check across primary sources, official docs, benchmarks)",
+  "- `research brief \"<query>\" [--alt \"<synonym phrasing>\"] [--intent auto|release_bug|benchmark_eval|paper_deep|community_consensus]` (categorized landscape map + 2-pass buzzwords + 1-hop trail + deep dives)",
+  "- `research search \"<query>\" [--alt \"<synonym>\"] [--sources github_releases,docs,benchmarks,lobsters,...]` (targeted source search)",
   "- `research inspect <id-or-url> [id2 ...]` (read repo README/files/releases, paper abstract/text, model card/config, package metadata)",
   "- `research related <id-or-url>` (citations, linked repos, discussions)",
 ].join("\n");
@@ -118,15 +151,118 @@ export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
   },
 };
 
-export function assertCandidateModelAllowed(model: string): void {
-  const normalized = model.trim().toLowerCase();
-  for (const reserved of RESERVED_BLIND_JUDGE_MODELS) {
-    if (normalized === reserved || normalized.includes(reserved)) {
-      throw new Error(
-        `Model "${model}" is reserved exclusively for blind judging and cannot be used as a candidate runner.`,
-      );
-    }
+export function inferModelFamily(model: string): "openai" | "anthropic" | "google" | "deepseek" | "other" {
+  const m = model.trim().toLowerCase();
+  if (m.includes("gpt") || m.includes("codex") || m.includes("astra") || m.includes("sol") || m.includes("o1") || m.includes("o3")) {
+    return "openai";
   }
+  if (m.includes("claude")) return "anthropic";
+  if (m.includes("gemini")) return "google";
+  if (m.includes("deepseek")) return "deepseek";
+  return "other";
+}
+
+/**
+ * Check whether the chosen blind judge shares a model family with any candidate model.
+ * Per Pombal et al. (arXiv:2604.06996), same-family rubric judging introduces up to ~10pt
+ * self-preference bias; keeping the judge outside the candidate families avoids this at 1x cost.
+ */
+export function findJudgeFamilyOverlaps(
+  judgeModel: string,
+  candidateModels: readonly string[],
+): string[] {
+  const judgeFamily = inferModelFamily(judgeModel);
+  if (judgeFamily === "other") return [];
+  return candidateModels.filter((c) => inferModelFamily(c) === judgeFamily);
+}
+
+export interface EvalV3ToolVariantSpec {
+  id: string;
+  label: string;
+  description: string;
+  /** Environment variables applied when running `research` CLI under this variant. */
+  env: Record<string, string>;
+}
+
+/**
+ * Built-in tool-configuration presets for Eval v3 A/B & ablation sweeps.
+ * Allows testing different `research` tool versions/knobs (e.g., baseline lexical vs.
+ * precision pipeline vs. local ONNX semantic reranker) under the exact same blind judge
+ * without re-running `no_tools` or `search_web`.
+ */
+export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
+  default: {
+    id: "default",
+    label: "Default research CLI",
+    description: "Current default zero-key precision pipeline (intent routing, 2-pass buzzwords, 1-hop trail, fresh-gem protection).",
+    env: {
+      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
+      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
+      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
+      RESEARCH_MCP_RERANK: "0",
+      RESEARCH_MCP_ENABLE_ARDIA: "0",
+    },
+  },
+  baseline_lexical: {
+    id: "baseline_lexical",
+    label: "Baseline lexical (precision toggles off)",
+    description: "Disables 2-pass buzzword search, 1-hop trail following, fresh-gem reservation, X/Ardia, and local reranker for clean ablation.",
+    env: {
+      RESEARCH_MCP_DISABLE_TWO_PASS: "1",
+      RESEARCH_MCP_DISABLE_TRAIL_HOP: "1",
+      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "1",
+      RESEARCH_MCP_RERANK: "0",
+      RESEARCH_MCP_ENABLE_ARDIA: "0",
+    },
+  },
+  precision_core: {
+    id: "precision_core",
+    label: "Precision core (zero-key, no local reranker)",
+    description: "Full zero-key precision pipeline (intent routing, --alt, 2-pass buzzwords, 1-hop trail, fresh-gem slots) with reranker & X explicitly off.",
+    env: {
+      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
+      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
+      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
+      RESEARCH_MCP_RERANK: "0",
+      RESEARCH_MCP_ENABLE_ARDIA: "0",
+    },
+  },
+  precision_rerank: {
+    id: "precision_rerank",
+    label: "Precision + local ONNX cross-encoder reranker",
+    description: "Full precision pipeline + local Xenova/ms-marco-MiniLM-L-6-v2 cross-encoder semantic reranking (X explicitly off).",
+    env: {
+      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
+      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
+      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
+      RESEARCH_MCP_RERANK: "1",
+      RESEARCH_MCP_ENABLE_ARDIA: "0",
+    },
+  },
+  precision_with_x: {
+    id: "precision_with_x",
+    label: "Precision + X/Twitter enabled",
+    description: "Full precision pipeline with Ardia/X backend explicitly enabled (reranker off).",
+    env: {
+      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
+      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
+      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
+      RESEARCH_MCP_RERANK: "0",
+      RESEARCH_MCP_ENABLE_ARDIA: "1",
+    },
+  },
+};
+
+export function resolveToolVariant(id?: string): EvalV3ToolVariantSpec {
+  const key = id?.trim() || "default";
+  const preset = TOOL_VARIANT_PRESETS[key];
+  if (preset) return preset;
+  return {
+    id: key,
+    label: `Custom variant (${key})`,
+    description: `User-defined tool variant "${key}".`,
+    env: {},
+  };
 }
 
 export function getTurnPrompt(task: EvalV3Task, branch: EvalV3Branch): string {

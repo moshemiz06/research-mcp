@@ -107,6 +107,9 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
   if (output.altQueries && output.altQueries.length > 0) {
     lines.push(`Alternate phrasings: ${output.altQueries.map((q) => `"${q}"`).join(", ")}`);
   }
+  if (output.rerankedBy) {
+    lines.push(`Local semantic reranker: \`${output.rerankedBy}\``);
+  }
 
   const statsLine = output.sourceStats
     .map((s) => `${s.source}: ${s.count}${s.backend ? ` [${s.backend}]` : ""} (${s.durationMs}ms)`)
@@ -377,6 +380,9 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     headerLines.push(
       `Pass-2 discovered terms: ${brief.discoveredTerms.map((t) => `"${t}"`).join(", ")}`,
     );
+  }
+  if (brief.rerankedBy) {
+    headerLines.push(`Local semantic reranker: \`${brief.rerankedBy}\``);
   }
   if (brief.keyPeople && brief.keyPeople.length > 0) {
     const peopleLine = brief.keyPeople
