@@ -13,17 +13,17 @@ export const ALL_V3_CONDITIONS: readonly EvalV3Condition[] = [
   "research_plus_web",
 ] as const;
 
-export const RECOMMENDED_BLIND_JUDGES: readonly string[] = [
-  "gpt-6.3-astra",
-  "gemini-4-neon",
-  "claude-opus-5-6",
-] as const;
+/**
+ * Single dedicated blind judge from a model family excluded from the default candidate roster.
+ * Prevents same-family self-preference bias (arXiv:2604.06996) while keeping one standardized
+ * ruler across all candidate models at 1x judging cost.
+ */
+export const DEFAULT_BLIND_JUDGE = "gemini-4-neon";
 
 /**
- * Default candidate roster covering open/weaker + multi-lab frontier models
- * (DeepSeek, Claude, Gemini, Codex). Any frontier model from a different lab
- * can serve as the blind judge (e.g., Gemini or Claude judging Codex runs,
- * and Codex or Gemini judging Claude runs).
+ * Default 3-model candidate roster (1 open/weaker + 2 frontier labs: Claude & Codex).
+ * Excluded from this list: `gemini-4-neon`, which serves as the single dedicated blind judge.
+ * (To evaluate Gemini itself, run Gemini alone with `gpt-6.3-astra` or `claude-opus-5-6` as judge.)
  */
 export const DEFAULT_V3_CANDIDATE_MODELS: readonly EvalV3CandidateModelSpec[] = [
   {
@@ -36,12 +36,6 @@ export const DEFAULT_V3_CANDIDATE_MODELS: readonly EvalV3CandidateModelSpec[] = 
     tier: "frontier",
     provider: "claudeAgent",
     options: { effort: "high" },
-  },
-  {
-    model: "gemini-4-neon",
-    tier: "frontier",
-    provider: "antigravity",
-    options: { thought_level: "high" },
   },
   {
     model: "gpt-6.3-astra",
@@ -157,18 +151,29 @@ export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
   },
 };
 
+export function inferModelFamily(model: string): "openai" | "anthropic" | "google" | "deepseek" | "other" {
+  const m = model.trim().toLowerCase();
+  if (m.includes("gpt") || m.includes("codex") || m.includes("astra") || m.includes("sol") || m.includes("o1") || m.includes("o3")) {
+    return "openai";
+  }
+  if (m.includes("claude")) return "anthropic";
+  if (m.includes("gemini")) return "google";
+  if (m.includes("deepseek")) return "deepseek";
+  return "other";
+}
+
 /**
- * Pick a default cross-lab blind judge for a candidate model so no model grades its own runs.
+ * Check whether the chosen blind judge shares a model family with any candidate model.
+ * Per Pombal et al. (arXiv:2604.06996), same-family rubric judging introduces up to ~10pt
+ * self-preference bias; keeping the judge outside the candidate families avoids this at 1x cost.
  */
-export function pickCrossLabJudge(candidateModel: string): string {
-  const m = candidateModel.trim().toLowerCase();
-  if (m.includes("gpt") || m.includes("codex") || m.includes("astra") || m.includes("sol")) {
-    return "gemini-4-neon";
-  }
-  if (m.includes("gemini")) {
-    return "gpt-6.3-astra";
-  }
-  return "gpt-6.3-astra";
+export function findJudgeFamilyOverlaps(
+  judgeModel: string,
+  candidateModels: readonly string[],
+): string[] {
+  const judgeFamily = inferModelFamily(judgeModel);
+  if (judgeFamily === "other") return [];
+  return candidateModels.filter((c) => inferModelFamily(c) === judgeFamily);
 }
 
 export function getTurnPrompt(task: EvalV3Task, branch: EvalV3Branch): string {

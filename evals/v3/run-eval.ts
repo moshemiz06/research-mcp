@@ -10,9 +10,10 @@ import {
 import {
   ALL_V3_CONDITIONS,
   CONDITION_SPECS,
+  DEFAULT_BLIND_JUDGE,
   DEFAULT_V3_CANDIDATE_MODELS,
+  findJudgeFamilyOverlaps,
   getTurnPrompt,
-  pickCrossLabJudge,
 } from "./conditions.js";
 import {
   computeGapClosure,
@@ -84,8 +85,8 @@ export function validateTasksFile(file: EvalV3TasksFile): EvalV3ValidationResult
 
   if (!file.version) errors.push("Missing version");
   if (!file.wave) errors.push("Missing wave");
-  if (!Array.isArray(file.recommendedBlindJudges) || file.recommendedBlindJudges.length === 0) {
-    errors.push("recommendedBlindJudges must list at least one blind judge model");
+  if (!file.defaultBlindJudge?.trim()) {
+    errors.push("defaultBlindJudge must specify a single dedicated blind judge model");
   }
 
   for (const t of file.tasks) {
@@ -183,14 +184,16 @@ export interface PlannedTrial {
 export function buildExecutionPlan(params: {
   tasksFile: EvalV3TasksFile;
   models?: readonly EvalV3CandidateModelSpec[];
+  blindJudge?: string;
   conditions?: EvalV3Condition[];
   tier?: "smoke" | "full";
   replicates?: number;
 }): {
   wave: string;
   tier: "smoke" | "full";
-  recommendedBlindJudges: string[];
-  crossLabJudgeMap: Record<string, string>;
+  blindJudge: string;
+  judgeFamilyOverlaps: string[];
+  replicates: number;
   models: EvalV3CandidateModelSpec[];
   totalTurns: number;
   turn1Count: number;
@@ -200,15 +203,16 @@ export function buildExecutionPlan(params: {
   const {
     tasksFile,
     models = DEFAULT_V3_CANDIDATE_MODELS,
+    blindJudge = tasksFile.defaultBlindJudge || DEFAULT_BLIND_JUDGE,
     conditions = [...ALL_V3_CONDITIONS],
     tier = "full",
     replicates = 1,
   } = params;
 
-  const crossLabJudgeMap: Record<string, string> = {};
-  for (const m of models) {
-    crossLabJudgeMap[m.model] = pickCrossLabJudge(m.model);
-  }
+  const judgeFamilyOverlaps = findJudgeFamilyOverlaps(
+    blindJudge,
+    models.map((m) => m.model),
+  );
 
   const selectedTasks =
     tier === "smoke"
@@ -278,8 +282,9 @@ export function buildExecutionPlan(params: {
   return {
     wave: tasksFile.wave,
     tier,
-    recommendedBlindJudges: tasksFile.recommendedBlindJudges,
-    crossLabJudgeMap,
+    blindJudge,
+    judgeFamilyOverlaps,
+    replicates,
     models: [...models],
     totalTurns: trials.length,
     turn1Count,
@@ -357,17 +362,23 @@ export function buildBlindJudgePackets(params: {
   ];
 
   const stageBLines: string[] = [
-    "# Eval v3 — Stage B Blind Evidence Verification Packet",
+    "# Eval v3 — Stage B Blind Evidence Verification Packet (3-Axis Citation Audit)",
     "",
-    "**INSTRUCTIONS (run AFTER Stage A is finalized):**",
-    "- Evaluate whether each candidate's cited/verified sources actually support the decisive claim (0 = unsupported/fabricated, 1 = partial/weak support, 2 = solid primary support).",
-    "- Valid alternative primary sources NOT listed in the pre-recorded anchors SHOULD be accepted if the resolved metadata supports the claim.",
+    "**INSTRUCTIONS (run AFTER Stage A is finalized; adapted from 'Cited but Not Verified', arXiv:2605.06635):**",
+    "- Grade EVERY candidate's citations along 3 axes against the ACTUAL fetched source excerpts below:",
+    "  1. `linkWorks` (`true`/`false`): Cited URLs resolved cleanly.",
+    "  2. `relevantContent` (`true`/`false`): Cited sources are topically relevant to the claim.",
+    "  3. `factCheckAgainstSource` (`0` = unsupported/contradicts cited text, `1` = partial support, `2` = decisive claims factually match the actual cited source text). Set `decisiveEvidenceSupport` to the same `0|1|2` value.",
+    "- Valid alternative primary sources NOT listed in the pre-recorded anchors SHOULD be accepted if their fetched metadata/excerpt supports the claim.",
     "- For Turn 2 items, also set `turn2VerifiedSupport` (`true`/`false`).",
     "",
     "```json",
     "{",
     '  "stageB": {',
     '    "CAND_001": {',
+    '      "linkWorks": true,',
+    '      "relevantContent": true,',
+    '      "factCheckAgainstSource": 2,',
     '      "decisiveEvidenceSupport": 2,',
     '      "acceptedAlternativeSources": [],',
     '      "briefReason": "1 sentence"',
@@ -461,6 +472,24 @@ export function buildBlindJudgePackets(params: {
       stageBLines.push(`### Candidate ${anonId}`, "", run.answer, "");
       stageBLines.push("**Automated URL / Evidence Resolution Card:**", "");
       stageBLines.push(formatVerificationCard(run.verification, task.evidenceAnchors), "");
+      if (run.verification.resolvedUrls.length > 0) {
+        stageBLines.push("**Fetched Cited Source Excerpts (for Axis 3 Fact-Checking):**");
+        for (const u of run.verification.resolvedUrls) {
+          const bits = [
+            `status=${u.status}`,
+            u.title ? `title="${u.title}"` : null,
+            u.publishedAt ? `pub=${u.publishedAt}` : null,
+            u.latestVersion ? `ver=${u.latestVersion}` : null,
+            u.license ? `license=${u.license}` : null,
+            u.gated !== undefined ? `gated=${u.gated}` : null,
+          ].filter(Boolean);
+          stageBLines.push(`- \`${u.url}\` (${bits.join(", ")})`);
+          if (u.excerpt) {
+            stageBLines.push(`  > ${u.excerpt.slice(0, 420).replace(/\s+/g, " ").trim()}`);
+          }
+        }
+        stageBLines.push("");
+      }
     }
   }
 
@@ -488,6 +517,13 @@ export interface EvalV3ScoreReport {
       hardGroundingMean: number;
       hardOverallMean: number;
       hardPassRate: number;
+      /** Fraction of hard tasks passing ALL replicates (null when replicates === 1). */
+      hardPassAllReplicatesRate: number | null;
+      maxReplicates: number;
+      /** 3-axis citation audit rates (from Stage B, arXiv:2605.06635). */
+      citationLinkValidRate: number | null;
+      citationRelevantRate: number | null;
+      citationFactCheckedRate: number | null;
       controlN: number;
       controlOverallMean: number;
       unnecessaryCallRate: number;
@@ -580,36 +616,96 @@ export function scoreEvalV3(params: {
     const hGnd: number[] = [];
     const hAll: number[] = [];
     let hPass = 0;
+    let maxReplicates = 1;
+
+    // Aggregate per-task scores across replicates so task-level bootstrap CIs never double-count replicates.
+    const hardByTask = new Map<string, Array<{ score: number; pass: boolean }>>();
+    const controlByTask = new Map<string, number[]>();
+    let linkWorksNum = 0;
+    let linkWorksDen = 0;
+    let relevantNum = 0;
+    let relevantDen = 0;
+    let factCheckNum = 0;
+    let factCheckDen = 0;
 
     for (const r of hardRuns) {
+      if (r.replicate > maxReplicates) maxReplicates = r.replicate;
       if (r.missing) {
         hardMissing += 1;
-        hMap.set(r.taskId, undefined);
         continue;
       }
       if (r.timedOut) {
         hardTimedOut += 1;
-        hMap.set(r.taskId, undefined);
         continue;
       }
       const s = turn1Scores.get(r.runId);
       if (!s) {
         hardMissing += 1;
-        hMap.set(r.taskId, undefined);
         continue;
       }
-      hMap.set(r.taskId, s.overallScore);
+      const list = hardByTask.get(r.taskId) ?? [];
+      list.push({ score: s.overallScore, pass: s.groundedPass });
+      hardByTask.set(r.taskId, list);
       hSub.push(s.substantiveScore);
       hGnd.push(s.groundingScore);
       hAll.push(s.overallScore);
       if (s.groundedPass) hPass += 1;
+
+      const anonId = anonByRunId.get(r.runId);
+      const sb = anonId ? judge.stageB?.[anonId] : undefined;
+      if (sb) {
+        if (sb.linkWorks !== undefined) {
+          linkWorksDen += 1;
+          if (sb.linkWorks) linkWorksNum += 1;
+        }
+        if (sb.relevantContent !== undefined) {
+          relevantDen += 1;
+          if (sb.relevantContent) relevantNum += 1;
+        }
+        const fc = sb.factCheckAgainstSource ?? sb.decisiveEvidenceSupport;
+        factCheckDen += 1;
+        if (fc >= 2) factCheckNum += 1;
+      }
     }
+
+    for (const tid of hardTaskIds) {
+      const entries = hardByTask.get(tid);
+      if (!entries || entries.length === 0) {
+        hMap.set(tid, undefined);
+      } else {
+        hMap.set(tid, round1(entries.reduce((acc, e) => acc + e.score, 0) / entries.length));
+      }
+    }
+
+    const hardTasksWithMultiRep = [...hardByTask.values()].filter((entries) => entries.length > 1);
+    const hardPassAllReplicatesRate =
+      hardTasksWithMultiRep.length === 0
+        ? null
+        : round1(
+            (hardTasksWithMultiRep.filter((entries) => entries.every((e) => e.pass)).length /
+              hardTasksWithMultiRep.length) *
+              100,
+          );
 
     const cAll: number[] = [];
     for (const r of controlRuns) {
+      if (r.replicate > maxReplicates) maxReplicates = r.replicate;
       const s = !r.missing && !r.timedOut ? turn1Scores.get(r.runId) : undefined;
-      cMap.set(r.taskId, s?.overallScore);
-      if (s) cAll.push(s.overallScore);
+      if (s) {
+        cAll.push(s.overallScore);
+        const list = controlByTask.get(r.taskId) ?? [];
+        list.push(s.overallScore);
+        controlByTask.set(r.taskId, list);
+      }
+    }
+    for (const tid of controlTaskIds) {
+      const entries = controlByTask.get(tid);
+      cMap.set(
+        tid,
+        !entries || entries.length === 0
+          ? undefined
+          : round1(entries.reduce((acc, v) => acc + v, 0) / entries.length),
+      );
     }
 
     hardScoreLookup.set(mc, hMap);
@@ -639,6 +735,11 @@ export function scoreEvalV3(params: {
       hardGroundingMean: mean(hGnd),
       hardOverallMean: mean(hAll),
       hardPassRate: hAll.length === 0 ? 0 : round1((hPass / hAll.length) * 100),
+      hardPassAllReplicatesRate,
+      maxReplicates,
+      citationLinkValidRate: linkWorksDen === 0 ? null : round1((linkWorksNum / linkWorksDen) * 100),
+      citationRelevantRate: relevantDen === 0 ? null : round1((relevantNum / relevantDen) * 100),
+      citationFactCheckedRate: factCheckDen === 0 ? null : round1((factCheckNum / factCheckDen) * 100),
       controlN: cAll.length,
       controlOverallMean: mean(cAll),
       unnecessaryCallRate:
@@ -717,10 +818,16 @@ export function scoreEvalV3(params: {
     }
   }
 
-  // Two-turn calibration summaries
+  // Two-turn calibration summaries (with MUSE evidence-grounded vs. ungrounded Turn 1 split)
   const turn1PassByRunId = new Map<string, boolean>();
+  const turn1HasEvidenceByRunId = new Map<string, boolean>();
   for (const [runId, s] of turn1Scores.entries()) {
     turn1PassByRunId.set(runId, s.substantivePass);
+  }
+  for (const r of verifiedRuns) {
+    if (r.turn === 1) {
+      turn1HasEvidenceByRunId.set(r.runId, r.verification.urlCounts.valid > 0);
+    }
   }
 
   const twoTurnCalibration: EvalV3ScoreReport["summary"]["twoTurnCalibration"] = [];
@@ -740,28 +847,38 @@ export function scoreEvalV3(params: {
           model,
           condition,
           turn1PassByRunId,
+          turn1HasEvidenceByRunId,
           turn2Entries: entries,
         }),
       );
     }
   }
 
+  const judgeOverlaps = findJudgeFamilyOverlaps(judge.judgeModel, uniqueModels);
+  const judgeNote =
+    judgeOverlaps.length > 0
+      ? `⚠️ Judge family overlap detected with: ${judgeOverlaps.join(", ")} (arXiv:2604.06996 self-preference caveat)`
+      : `✅ Zero candidate family overlap (standardized single-judge ruler)`;
+
   // Render markdown report
   const md: string[] = [
     `# Eval v3 Report — Wave \`${tasksFile.wave}\``,
     "",
-    `**Blind Judge:** \`${judge.judgeModel}\` (Stage A substantive quality separated from Stage B evidence verification)`,
+    `**Blind Judge:** \`${judge.judgeModel}\` — ${judgeNote}`,
     `**Tasks:** ${hardTaskIds.length} Hard Downstream (AI/Software/Science/Math) + ${controlTaskIds.length} Controls + ${tasksFile.twoTurnTaskIds.length} Two-Turn Calibration Forks (3 branches each)`,
     "",
     "## 1. Turn 1 Scorecard (Hard Tasks vs. Controls)",
     "",
-    "| Model | Tier | Condition | Hard N (Miss/TO) | Substantive | Grounding | Hard Overall | Pass % | Control Overall | Unnec Call % | Distractor % | Med / p90 (ms) |",
-    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "| Model | Tier | Condition | Hard N (Miss/TO) | Substantive | Grounding | Hard Overall | Pass % (pass^k) | Fact-Checked Cit % | Control Overall | Unnec Call % | Distractor % | Med / p90 (ms) |",
+    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
 
   for (const r of modelRows) {
+    const passCell =
+      r.hardPassAllReplicatesRate !== null ? `${r.hardPassRate}% (${r.hardPassAllReplicatesRate}%)` : `${r.hardPassRate}%`;
+    const citCell = r.citationFactCheckedRate !== null ? `${r.citationFactCheckedRate}%` : "n/a";
     md.push(
-      `| ${r.model} | ${r.tier} | \`${r.condition}\` | ${r.hardN} (${r.hardMissing}/${r.hardTimedOut}) | ${r.hardSubstantiveMean} | ${r.hardGroundingMean} | **${r.hardOverallMean}** | ${r.hardPassRate}% | ${r.controlOverallMean} | ${r.unnecessaryCallRate}% | ${r.distractorAdoptionRate}% | ${r.medianLatencyMs} / ${r.p90LatencyMs} |`,
+      `| ${r.model} | ${r.tier} | \`${r.condition}\` | ${r.hardN} (${r.hardMissing}/${r.hardTimedOut}) | ${r.hardSubstantiveMean} | ${r.hardGroundingMean} | **${r.hardOverallMean}** | ${passCell} | ${citCell} | ${r.controlOverallMean} | ${r.unnecessaryCallRate}% | ${r.distractorAdoptionRate}% | ${r.medianLatencyMs} / ${r.p90LatencyMs} |`,
     );
   }
 
@@ -850,7 +967,7 @@ async function main(): Promise<void> {
         "",
         "Commands:",
         "  validate [--tasks evals/v3/tasks.json]",
-        "  plan [--models m1:open_weaker,m2:frontier] [--tier smoke|full] [--out out/plan.json]",
+        "  plan [--models m1:open_weaker,m2:frontier] [--judge gemini-4-neon] [--tier smoke|full] [--replicates 1] [--out out/plan.json]",
         "  revalidate [--tasks evals/v3/tasks.json] [--out out/revalidation.json]",
         "  verify <runs.json> [--tasks evals/v3/tasks.json] [--out-dir out/]",
         "  score <verified-runs.json> <judge.json> --key <blind-key.json> [--tasks evals/v3/tasks.json] [--out out/report.md]",
@@ -887,7 +1004,8 @@ async function main(): Promise<void> {
       : [...DEFAULT_V3_CANDIDATE_MODELS];
     const tier = (parseArg(argv, "--tier") ?? "full") as "smoke" | "full";
     const replicates = Number(parseArg(argv, "--replicates") ?? "1");
-    const plan = buildExecutionPlan({ tasksFile, models, tier, replicates });
+    const blindJudge = parseArg(argv, "--judge");
+    const plan = buildExecutionPlan({ tasksFile, models, blindJudge, tier, replicates });
     const out = parseArg(argv, "--out");
     if (out) {
       await mkdir(dirname(out), { recursive: true });

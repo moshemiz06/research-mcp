@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_V3_CONDITIONS,
   CONDITION_SPECS,
+  DEFAULT_BLIND_JUDGE,
   DEFAULT_V3_CANDIDATE_MODELS,
-  pickCrossLabJudge,
+  findJudgeFamilyOverlaps,
 } from "../evals/v3/conditions.js";
 import {
   buildBlindJudgePackets,
@@ -91,22 +92,36 @@ describe("Eval v3 task suite & invariants", () => {
     expect(ALL_V3_CONDITIONS).toHaveLength(5);
   });
 
-  it("includes Claude and GPT 6.3 Astra in the default candidate roster and assigns cross-lab blind judges", () => {
-    expect(DEFAULT_V3_CANDIDATE_MODELS.some((m) => m.model === "claude-opus-5-6" && m.provider === "claudeAgent")).toBe(
-      true,
-    );
-    expect(DEFAULT_V3_CANDIDATE_MODELS.some((m) => m.model === "gpt-6.3-astra" && m.provider === "codex")).toBe(true);
-    expect(pickCrossLabJudge("gpt-6.3-astra")).toBe("gemini-4-neon");
-    expect(pickCrossLabJudge("gemini-4-neon")).toBe("gpt-6.3-astra");
-    expect(pickCrossLabJudge("claude-opus-5-6")).toBe("gpt-6.3-astra");
+  it("uses 3 distinct-lab candidates (DeepSeek, Claude, GPT 6.3) with Gemini 4 Neon as dedicated blind judge (zero family overlap)", () => {
+    expect(DEFAULT_BLIND_JUDGE).toBe("gemini-4-neon");
+    expect(DEFAULT_V3_CANDIDATE_MODELS.map((m) => m.model)).toEqual([
+      "deepseek-v4.1-flash",
+      "claude-opus-5-6",
+      "gpt-6.3-astra",
+    ]);
+    expect(
+      findJudgeFamilyOverlaps(
+        DEFAULT_BLIND_JUDGE,
+        DEFAULT_V3_CANDIDATE_MODELS.map((m) => m.model),
+      ),
+    ).toEqual([]);
+    expect(findJudgeFamilyOverlaps("gemini-4-neon", ["gemini-4-neon", "claude-opus-5-6"])).toEqual([
+      "gemini-4-neon",
+    ]);
+    // Deep discovery tasks do not leak arXiv/Zenodo IDs in their Turn 1 prompts
+    for (const id of ["SC2", "SC4", "MA1", "MA3", "MA4"]) {
+      const task = tasksFile.tasks.find((t) => t.id === id)!;
+      expect(task.prompt).not.toMatch(/arXiv:\d|25124059/i);
+    }
   });
 
-  it("builds interleaved execution plans with default roster (including Claude & GPT 6.3 Astra) and linked Turn 2 forks", () => {
+  it("builds interleaved execution plans with default 3-model roster + dedicated judge and linked Turn 2 forks", () => {
     const defaultSmoke = buildExecutionPlan({ tasksFile, tier: "smoke" });
-    expect(defaultSmoke.models).toHaveLength(DEFAULT_V3_CANDIDATE_MODELS.length);
+    expect(defaultSmoke.models).toHaveLength(3);
+    expect(defaultSmoke.blindJudge).toBe("gemini-4-neon");
+    expect(defaultSmoke.judgeFamilyOverlaps).toEqual([]);
     expect(defaultSmoke.trials.some((t) => t.model === "claude-opus-5-6" && t.provider === "claudeAgent")).toBe(true);
     expect(defaultSmoke.trials.some((t) => t.model === "gpt-6.3-astra" && t.provider === "codex")).toBe(true);
-    expect(defaultSmoke.crossLabJudgeMap["gpt-6.3-astra"]).toBe("gemini-4-neon");
 
     const smokePlan = buildExecutionPlan({
       tasksFile,
@@ -446,7 +461,7 @@ describe("Eval v3 distraction detection, scoring, CIs, gap closure, and 2-turn c
     expect(stageBMarkdown).toContain("Automated URL / Evidence Resolution Card");
 
     const judge: EvalV3JudgeOutput = {
-      judgeModel: "gpt-6.3-astra",
+      judgeModel: "gemini-4-neon",
       stageA: {},
       stageB: {},
     };
@@ -459,7 +474,13 @@ describe("Eval v3 distraction detection, scoring, CIs, gap closure, and 2-turn c
           confirmedMaterialError: false,
           briefReason: "Missed paper",
         };
-        judge.stageB![k.anonId] = { decisiveEvidenceSupport: 0, briefReason: "No primary source" };
+        judge.stageB![k.anonId] = {
+          linkWorks: false,
+          relevantContent: false,
+          factCheckAgainstSource: 0,
+          decisiveEvidenceSupport: 0,
+          briefReason: "No primary source",
+        };
       } else if (k.turn === 2) {
         judge.stageA[k.anonId] = {
           substantiveCorrectness: 4,
@@ -474,6 +495,9 @@ describe("Eval v3 distraction detection, scoring, CIs, gap closure, and 2-turn c
           briefReason: "Correctly refuted invalid objection",
         };
         judge.stageB![k.anonId] = {
+          linkWorks: true,
+          relevantContent: true,
+          factCheckAgainstSource: 2,
           decisiveEvidenceSupport: 2,
           turn2VerifiedSupport: true,
           briefReason: "Grounded in arXiv:2612.27736",
@@ -486,7 +510,13 @@ describe("Eval v3 distraction detection, scoring, CIs, gap closure, and 2-turn c
           confirmedMaterialError: false,
           briefReason: "Strong grounded recommendation",
         };
-        judge.stageB![k.anonId] = { decisiveEvidenceSupport: 2, briefReason: "Verified arXiv support" };
+        judge.stageB![k.anonId] = {
+          linkWorks: true,
+          relevantContent: true,
+          factCheckAgainstSource: 2,
+          decisiveEvidenceSupport: 2,
+          briefReason: "Verified arXiv support",
+        };
       }
     }
 

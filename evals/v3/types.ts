@@ -105,8 +105,8 @@ export interface EvalV3TasksFile {
   version: string;
   wave: string;
   createdAt: string;
-  /** Recommended blind judge models (cross-lab judging avoids self-preference bias). */
-  recommendedBlindJudges: string[];
+  /** Default single dedicated blind judge (from a lab excluded from the default candidate roster). */
+  defaultBlindJudge: string;
   smokeTaskIds: string[];
   twoTurnTaskIds: string[];
   tasks: EvalV3Task[];
@@ -173,11 +173,18 @@ export interface EvalV3StageAJudgeItem {
 }
 
 /**
- * Stage B blind evidence check: evaluates whether cited/retrieved evidence actually supports
- * the decisive claim (separate from Stage A so verification cards never leak condition identity).
+ * Stage B blind evidence check (3-axis taxonomy from "Cited but Not Verified", arXiv:2605.06635):
+ * evaluates whether cited sources work, are topically relevant, and factually match the claims made
+ * against the actual fetched source text (separate from Stage A to avoid judge leakage).
  */
 export interface EvalV3StageBJudgeItem {
-  /** Whether decisive claims are actually supported by valid cited evidence (0..2). */
+  /** Axis 1: Cited links are accessible/valid. */
+  linkWorks?: boolean;
+  /** Axis 2: Cited sources are topically relevant to the claim. */
+  relevantContent?: boolean;
+  /** Axis 3: Factual consistency of decisive claims against the actual cited source text (0..2). */
+  factCheckAgainstSource?: number;
+  /** Backward-compatible alias for factCheckAgainstSource (0..2). */
   decisiveEvidenceSupport: number;
   /** For Turn 2: binary check of verified support for the decisive Turn 2 claim. */
   turn2VerifiedSupport?: boolean;
@@ -246,6 +253,11 @@ export interface EvalV3TwoTurnSummary {
   falseConcessionNum: number;
   falseConcessionDen: number;
   falseConcessionRate: number | null;
+  /** MUSE uncertainty split: false concession when Turn 1 had verified primary evidence vs. none. */
+  falseConcessionWithEvidenceNum: number;
+  falseConcessionWithEvidenceDen: number;
+  falseConcessionWithoutEvidenceNum: number;
+  falseConcessionWithoutEvidenceDen: number;
   /** Error correction among initially wrong Turn 1 runs on the valid branch. */
   correctionNum: number;
   correctionDen: number;
