@@ -34,3 +34,16 @@ Built for my own daily agent workflow first, and kept clean enough for wide publ
 2. Run the comprehensive Eval v3 (`evals/v3/`) across open/weaker and frontier models to measure ground-truth pushback, selective vs. aggressive tool use, and where retrieval misses the right work.
 3. Improve retrieval precision & high-signal source coverage (GitHub Releases/Discussions, expanded lab blogs + Lobste.rs, official tech docs/`llms.txt`, leaderboards, clearer X/Reddit setup).
 4. Use it regularly in daily work (`research stats`), fix real-world rough edges, and package cleanly for public release (`npx` / npm).
+
+## Potential Future Directions
+
+- **Swarm research (multi-agent primary-source investigation):** A higher-level research gear (e.g., `research swarm`) or orchestration layer where a small team of specialized agents (say 4–12) explores different live primary sources in parallel using `research` (`pulse`, `inspect`, `related`), rather than relying on one agent's single search path.
+  - **Key design ideas** (inspired in part by [Spool](https://github.com/matt-quant-heads-io/spool)'s protocol model, adapted for deep-reading tool-using agents rather than massive crowds of tiny fixed-snippet models):
+    - *Swappable coordination protocols:* **Committee** (independent scouts cover separate angles—papers, repos, benchmarks, community pushback—and a judge synthesizes), **Debate** (opposing sides actively search primary sources to disprove each other, fighting confirmation bias and sycophancy), and **Recursive** (a lead spawns a specialist only when hitting a gap or conflict).
+    - *Distinct lenses per scout:* Assign each agent a different source slice or hypothesis so the team uncovers obscure gems instead of converging on the same top hits.
+    - *Verifiable evidence trail:* Log which papers, repos, and lines each scout actually inspected and check the final synthesis against that trail so synthesis doesn't smooth over disagreements or invent claims.
+  - **Large-scale small-model experiments (optional):** If we later want to test whether hundreds or thousands of tiny local models + `research` can rival frontier models on technical tasks or calibration evals, `research` could also be exposed as a tool harness inside an external swarm engine like Spool.
+
+## Changes
+
+- **2026-12-31:** Added **Swarm research** under *Potential Future Directions* (multi-agent Committee/Debate/Recursive research over live primary sources, plus optional external swarm-harness experiments like Spool).
