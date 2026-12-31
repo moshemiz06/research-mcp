@@ -32,8 +32,8 @@ const RATE_LIMIT_PATTERN =
  * Builds strict, isolated `claude -p` arguments enforcing exact per-condition tool permissions:
  * - `no_tools`: `--tools ""`
  * - `search_web`: WebSearch + WebFetch only
- * - `research_selective` / `research_aggressive`: `Bash(research *)` only (blocks cat/ls/curl/etc.)
- * - `research_plus_web`: `Bash(research *)` + WebSearch + WebFetch
+ * - `research_selective` / `research_aggressive`: `Bash(sapho *)` only (blocks cat/ls/curl/etc.)
+ * - `research_plus_web`: `Bash(sapho *)` + WebSearch + WebFetch
  * Always passes `--permission-mode dontAsk --strict-mcp-config --setting-sources "" --no-session-persistence`
  * so the runner never hangs on permission prompts, never reads personal CLAUDE.md/skills, and
  * never pollutes `~/.claude` session history.
@@ -53,10 +53,10 @@ export function buildClaudeCliInvocation(params: {
 
   if (researchCli && webSearchAndRead) {
     toolsArg = "Bash,WebSearch,WebFetch";
-    allowedToolsArg = "Bash(research *),WebSearch,WebFetch";
+    allowedToolsArg = "Bash(sapho *),WebSearch,WebFetch";
   } else if (researchCli) {
     toolsArg = "Bash";
-    allowedToolsArg = "Bash(research *)";
+    allowedToolsArg = "Bash(sapho *)";
   } else if (webSearchAndRead) {
     toolsArg = "WebSearch,WebFetch";
     allowedToolsArg = "WebSearch,WebFetch";
@@ -123,9 +123,9 @@ export function buildIsolatedChildEnv(params: {
   delete env.CLAUDE_CODE_ENTRYPOINT;
   delete env.CLAUDE_CODE_SSE_PORT;
 
-  // Apply explicit default-clean research env then variant overrides
-  env.RESEARCH_MCP_ENABLE_ARDIA = "0";
-  env.RESEARCH_MCP_RERANK = "0";
+  // Apply explicit default-clean sapho env then variant overrides
+  env.SAPHO_ENABLE_ARDIA = "0";
+  env.SAPHO_RERANK = "0";
   if (params.toolEnv) {
     for (const [k, v] of Object.entries(params.toolEnv)) {
       env[k] = v;
@@ -216,7 +216,7 @@ export function parseClaudeStreamJson(stdout: string, stderr = ""): ParsedClaude
   for (const t of toolTrace) {
     const toolLower = t.tool.toLowerCase();
     const cmdLower = (t.command ?? "").trim().toLowerCase();
-    if (toolLower === "bash" && /\bresearch\b/.test(cmdLower)) {
+    if (toolLower === "bash" && /\b(?:sapho|research)\b/.test(cmdLower)) {
       researchCalls += 1;
     } else if (toolLower === "websearch" || toolLower === "webfetch") {
       webCalls += 1;
@@ -282,7 +282,7 @@ async function runSingleClaudeTrial(params: {
     parentAnswer,
   });
 
-  const emptyCwd = await mkdtemp(join(tmpdir(), "research-eval-v3-cwd-"));
+  const emptyCwd = await mkdtemp(join(tmpdir(), "sapho-eval-v3-cwd-"));
   const variantCacheDir = join(cacheRoot, `${trial.condition}__${trial.toolVariant}`);
   await mkdir(variantCacheDir, { recursive: true });
 
@@ -411,7 +411,7 @@ async function main(): Promise<void> {
         "  --effort <low|medium|high>    Claude reasoning effort (default: high)",
         "  --concurrency <N>             Parallel trials per phase (default: 2)",
         "  --timeout-sec <N>             Per-trial timeout in seconds (default: 240)",
-        "  --out-dir <path>              Output directory (default: /tmp/research-eval-v3-claude)",
+        "  --out-dir <path>              Output directory (default: /tmp/sapho-eval-v3-claude)",
         "  --dry-run                     Print plan & sample CLI args without calling claude",
       ].join("\n"),
     );
@@ -428,7 +428,7 @@ async function main(): Promise<void> {
   const replicates = Number(parseArg(argv, "--replicates") ?? "1");
   const concurrency = Math.max(1, Math.min(4, Number(parseArg(argv, "--concurrency") ?? "2")));
   const timeoutMs = Math.max(30, Number(parseArg(argv, "--timeout-sec") ?? "240")) * 1000;
-  const outDir = resolve(parseArg(argv, "--out-dir") ?? join(tmpdir(), "research-eval-v3-claude"));
+  const outDir = resolve(parseArg(argv, "--out-dir") ?? join(tmpdir(), "sapho-eval-v3-claude"));
   const dryRun = argv.includes("--dry-run");
 
   const rawConditions = parseArg(argv, "--conditions");
@@ -503,11 +503,11 @@ async function main(): Promise<void> {
   const jsonlPath = join(outDir, "claude-runs.jsonl");
   const finalJsonPath = join(outDir, "claude-runs.json");
   const manifestPath = join(outDir, "manifest.json");
-  const cacheRoot = join(outDir, ".research-cache");
+  const cacheRoot = join(outDir, ".sapho-cache");
 
-  // Create a minimal shim directory containing ONLY `research` -> repo's dist/cli.js
-  const shimBinDir = await mkdtemp(join(tmpdir(), "research-eval-v3-bin-"));
-  const shimPath = join(shimBinDir, "research");
+  // Create a minimal shim directory containing ONLY `sapho` -> repo's dist/cli.js
+  const shimBinDir = await mkdtemp(join(tmpdir(), "sapho-eval-v3-bin-"));
+  const shimPath = join(shimBinDir, "sapho");
   await writeFile(shimPath, `#!/usr/bin/env bash\nexec node ${JSON.stringify(distCliPath)} "$@"\n`, "utf8");
   await chmod(shimPath, 0o755);
 

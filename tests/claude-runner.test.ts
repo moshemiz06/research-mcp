@@ -48,7 +48,7 @@ describe("Eval v3 Isolated Claude Friend Runner & Run Merging", () => {
       effort: "high",
     });
     expect(resOnly.args[resOnly.args.indexOf("--tools") + 1]).toBe("Bash");
-    expect(resOnly.args[resOnly.args.indexOf("--allowedTools") + 1]).toBe("Bash(research *)");
+    expect(resOnly.args[resOnly.args.indexOf("--allowedTools") + 1]).toBe("Bash(sapho *)");
 
     const combined = buildClaudeCliInvocation({
       trial: byCond("research_plus_web"),
@@ -57,7 +57,7 @@ describe("Eval v3 Isolated Claude Friend Runner & Run Merging", () => {
     });
     expect(combined.args[combined.args.indexOf("--tools") + 1]).toBe("Bash,WebSearch,WebFetch");
     expect(combined.args[combined.args.indexOf("--allowedTools") + 1]).toBe(
-      "Bash(research *),WebSearch,WebFetch",
+      "Bash(sapho *),WebSearch,WebFetch",
     );
 
     // Turn 2 embeds prior Turn 1 prompt + answer cleanly
@@ -80,19 +80,19 @@ describe("Eval v3 Isolated Claude Friend Runner & Run Merging", () => {
         PATH: "/usr/bin",
         CLAUDECODE: "1",
         CLAUDE_CODE_ENTRYPOINT: "cli",
-        RESEARCH_MCP_ENABLE_ARDIA: "1",
+        SAPHO_ENABLE_ARDIA: "1",
       },
       shimBinDir: "/tmp/shim-bin",
       cacheDir: "/tmp/eval-cache",
-      toolEnv: { RESEARCH_MCP_RERANK: "1" },
+      toolEnv: { SAPHO_RERANK: "1" },
     });
 
     expect(env.CLAUDECODE).toBeUndefined();
     expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
     expect(env.PATH?.startsWith("/tmp/shim-bin:")).toBe(true);
     expect(env.XDG_CACHE_HOME).toBe("/tmp/eval-cache");
-    expect(env.RESEARCH_MCP_ENABLE_ARDIA).toBe("0");
-    expect(env.RESEARCH_MCP_RERANK).toBe("1");
+    expect(env.SAPHO_ENABLE_ARDIA).toBe("0");
+    expect(env.SAPHO_RERANK).toBe("1");
   });
 
   it("parses claude stream-json output into answer, research/web tool counts, tokens, cost, and rate-limit detection", () => {
@@ -101,7 +101,7 @@ describe("Eval v3 Isolated Claude Friend Runner & Run Merging", () => {
         type: "assistant",
         message: {
           content: [
-            { type: "tool_use", name: "Bash", input: { command: 'research pulse "rolldown 1.6.0"' } },
+            { type: "tool_use", name: "Bash", input: { command: 'sapho pulse "rolldown 1.6.0"' } },
             { type: "tool_use", name: "WebSearch", input: { query: "rolldown release notes" } },
           ],
         },

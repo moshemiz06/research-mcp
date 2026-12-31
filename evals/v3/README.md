@@ -112,8 +112,8 @@ Use `evals/v3/run-claude-friend.ts` to run ONLY the Claude slice on a separate m
 
 ```bash
 # Smoke tier (90 turns; add --turn1-only for 30 turns)
-npx tsx evals/v3/run-claude-friend.ts --tier smoke --out-dir /tmp/research-eval-v3-claude
+npx tsx evals/v3/run-claude-friend.ts --tier smoke --out-dir /tmp/sapho-eval-v3-claude
 
 # Full 24-task wave (240 turns; auto-resumes cleanly if a Max 5h limit is hit)
-npx tsx evals/v3/run-claude-friend.ts --tier full --out-dir /tmp/research-eval-v3-claude
+npx tsx evals/v3/run-claude-friend.ts --tier full --out-dir /tmp/sapho-eval-v3-claude
 ```
