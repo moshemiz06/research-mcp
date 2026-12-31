@@ -36,7 +36,7 @@ async function checkUrl(url: string): Promise<UrlCheckResult> {
     const res = await fetch(targetUrl, {
       method: "GET",
       redirect: "follow",
-      headers: { "user-agent": "Mozilla/5.0 research-mcp-eval/0.1" },
+      headers: { "user-agent": "Mozilla/5.0 sapho-eval/0.1" },
       signal: AbortSignal.timeout(8000),
     });
     return { url, status: res.status, ok: res.status >= 200 && res.status < 400 };

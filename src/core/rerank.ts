@@ -1,4 +1,5 @@
 import type { ClusteredResult } from "../types.js";
+import { getSaphoEnv, isSaphoEnvTrue } from "../utils/env.js";
 
 export const DEFAULT_LOCAL_RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2";
 
@@ -17,8 +18,7 @@ export interface RerankResult {
 
 export function isLocalRerankEnabled(explicitFlag?: boolean): boolean {
   if (explicitFlag !== undefined) return explicitFlag;
-  const env = process.env.RESEARCH_MCP_RERANK?.trim().toLowerCase();
-  return env === "1" || env === "true" || env === "yes";
+  return isSaphoEnvTrue("RERANK");
 }
 
 export function sigmoid(x: number): number {
@@ -127,7 +127,7 @@ export async function rerankClusters(
 
   const modelId =
     options.modelId?.trim() ||
-    process.env.RESEARCH_MCP_RERANK_MODEL?.trim() ||
+    getSaphoEnv("RERANK_MODEL")?.trim() ||
     DEFAULT_LOCAL_RERANK_MODEL;
   const maxCandidates = Math.min(options.maxCandidates ?? 25, clusters.length);
 

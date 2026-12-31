@@ -1080,14 +1080,14 @@ describe("regression suite from code review", () => {
   });
 
   it("serves stale BlogsAdapter disk cache immediately under tight deadlineMs without blocking normal refresh", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "research-mcp-blogs-stale-"));
+    const dir = await mkdtemp(join(tmpdir(), "sapho-blogs-stale-"));
     const prevCacheHome = process.env.XDG_CACHE_HOME;
     const prevConfigHome = process.env.XDG_CONFIG_HOME;
     process.env.XDG_CACHE_HOME = join(dir, "cache");
     process.env.XDG_CONFIG_HOME = join(dir, "config");
     resetBlogMemoryCache();
 
-    const cacheDir = join(process.env.XDG_CACHE_HOME, "research-mcp");
+    const cacheDir = join(process.env.XDG_CACHE_HOME, "sapho");
     await mkdir(cacheDir, { recursive: true });
     await writeFile(
       join(cacheDir, "blogs-cache.json"),

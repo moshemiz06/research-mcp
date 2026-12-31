@@ -52,7 +52,7 @@ let memoryBenchCache: BenchmarksCache | undefined;
 
 function cacheFilePath(): string {
   const xdgCache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
-  return join(xdgCache, "research-mcp", "benchmarks-cache.json");
+  return join(xdgCache, "sapho", "benchmarks-cache.json");
 }
 
 const CODING_COLS = new Set(["code_completion", "code_generation", "javascript", "python", "typescript"]);

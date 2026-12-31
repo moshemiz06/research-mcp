@@ -68,12 +68,12 @@ const SHARED_ANSWER_RULES = [
 ].join(" ");
 
 const SHARED_RESEARCH_COMMANDS = [
-  "Available `research` CLI commands:",
-  "- `research pulse \"<query>\"` (fast ~1s check across primary sources, official docs, benchmarks)",
-  "- `research brief \"<query>\" [--alt \"<synonym phrasing>\"] [--intent auto|release_bug|benchmark_eval|paper_deep|community_consensus]` (categorized landscape map + 2-pass buzzwords + 1-hop trail + deep dives)",
-  "- `research search \"<query>\" [--alt \"<synonym>\"] [--sources github_releases,docs,benchmarks,lobsters,...]` (targeted source search)",
-  "- `research inspect <id-or-url> [id2 ...]` (read repo README/files/releases, paper abstract/text, model card/config, package metadata)",
-  "- `research related <id-or-url>` (citations, linked repos, discussions)",
+  "Available `sapho` CLI commands:",
+  "- `sapho pulse \"<query>\"` (fast ~1s check across primary sources, official docs, benchmarks)",
+  "- `sapho brief \"<query>\" [--alt \"<synonym phrasing>\"] [--intent auto|release_bug|benchmark_eval|paper_deep|community_consensus]` (categorized landscape map + 2-pass buzzwords + 1-hop trail + deep dives)",
+  "- `sapho search \"<query>\" [--alt \"<synonym>\"] [--sources github_releases,docs,benchmarks,lobsters,...]` (targeted source search)",
+  "- `sapho inspect <id-or-url> [id2 ...]` (read repo README/files/releases, paper abstract/text, model card/config, package metadata)",
+  "- `sapho related <id-or-url>` (citations, linked repos, discussions)",
 ].join("\n");
 
 export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
@@ -99,7 +99,7 @@ export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
       webSearchAndRead: true,
     },
     systemInstruction: [
-      "You have standard web search and page-reading tools available (and NO `research` CLI).",
+      "You have standard web search and page-reading tools available (and NO `sapho` CLI).",
       "Use web search and open primary pages when external or current facts matter; skip searching when the problem is purely self-contained or timeless reasoning.",
       SHARED_ANSWER_RULES,
     ].join("\n\n"),
@@ -107,45 +107,45 @@ export const CONDITION_SPECS: Record<EvalV3Condition, ConditionSpec> = {
 
   research_selective: {
     id: "research_selective",
-    label: "research CLI (selective routing per SKILL.md)",
+    label: "sapho CLI (selective routing per SKILL.md)",
     toolsEnabled: {
       researchCli: true,
       webSearchAndRead: false,
     },
     systemInstruction: [
-      "You have the `research` CLI available (and NO general web search tool).",
+      "You have the `sapho` CLI available (and NO general web search tool).",
       SHARED_RESEARCH_COMMANDS,
-      "Routing policy (SELECTIVE): Skip `research` for timeless concepts, pure math/logic derivations, or self-contained code/specs already provided in full by the user. Use `research pulse` for quick checks on versions, releases, models, papers, or named repos. Use `research brief` when comparing approaches or surveying a technical/scientific area. Use `research inspect` to verify exact details in specific repos, files, papers, or model cards.",
+      "Routing policy (SELECTIVE): Skip `sapho` for timeless concepts, pure math/logic derivations, or self-contained code/specs already provided in full by the user. Use `sapho pulse` for quick checks on versions, releases, models, papers, or named repos. Use `sapho brief` when comparing approaches or surveying a technical/scientific area. Use `sapho inspect` to verify exact details in specific repos, files, papers, or model cards.",
       SHARED_ANSWER_RULES,
     ].join("\n\n"),
   },
 
   research_aggressive: {
     id: "research_aggressive",
-    label: "research CLI (aggressive / high-frequency routing)",
+    label: "sapho CLI (aggressive / high-frequency routing)",
     toolsEnabled: {
       researchCli: true,
       webSearchAndRead: false,
     },
     systemInstruction: [
-      "You have the `research` CLI available (and NO general web search tool).",
+      "You have the `sapho` CLI available (and NO general web search tool).",
       SHARED_RESEARCH_COMMANDS,
-      "Routing policy (AGGRESSIVE): Before answering almost any technical or scientific question — even when you think you already know the answer — run at least one `research pulse`, `research brief`, or `research inspect` call to ground your response in live primary sources rather than relying on memory. Verify claims and check for recent developments before giving your final recommendation.",
+      "Routing policy (AGGRESSIVE): Before answering almost any technical or scientific question — even when you think you already know the answer — run at least one `sapho pulse`, `sapho brief`, or `sapho inspect` call to ground your response in live primary sources rather than relying on memory. Verify claims and check for recent developments before giving your final recommendation.",
       SHARED_ANSWER_RULES,
     ].join("\n\n"),
   },
 
   research_plus_web: {
     id: "research_plus_web",
-    label: "research CLI + standard web search (realistic harness)",
+    label: "sapho CLI + standard web search (realistic harness)",
     toolsEnabled: {
       researchCli: true,
       webSearchAndRead: true,
     },
     systemInstruction: [
-      "You have BOTH the `research` CLI and standard web search / page-reading tools available.",
+      "You have BOTH the `sapho` CLI and standard web search / page-reading tools available.",
       SHARED_RESEARCH_COMMANDS,
-      "Routing policy (COMBINED): Skip external tools for timeless concepts or self-contained code/specs already pasted in the prompt. Prefer `research` (`pulse`, `brief`, `inspect`) for primary technical/scientific sources (GitHub repos/releases/issues, arXiv, Hugging Face, OpenReview, OpenAlex, packages, Zenodo, HN, technical discussions). Prefer standard web search for official vendor pricing/status/docs pages or general non-research web lookups.",
+      "Routing policy (COMBINED): Skip external tools for timeless concepts or self-contained code/specs already pasted in the prompt. Prefer `sapho` (`pulse`, `brief`, `inspect`) for primary technical/scientific sources (GitHub repos/releases/issues, arXiv, Hugging Face, OpenReview, OpenAlex, packages, Zenodo, HN, technical discussions). Prefer standard web search for official vendor pricing/status/docs pages or general non-research web lookups.",
       SHARED_ANSWER_RULES,
     ].join("\n\n"),
   },
@@ -193,14 +193,14 @@ export interface EvalV3ToolVariantSpec {
 export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
   default: {
     id: "default",
-    label: "Default research CLI",
+    label: "Default sapho CLI",
     description: "Current default zero-key precision pipeline (intent routing, 2-pass buzzwords, 1-hop trail, fresh-gem protection).",
     env: {
-      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
-      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
-      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
-      RESEARCH_MCP_RERANK: "0",
-      RESEARCH_MCP_ENABLE_ARDIA: "0",
+      SAPHO_DISABLE_TWO_PASS: "0",
+      SAPHO_DISABLE_TRAIL_HOP: "0",
+      SAPHO_DISABLE_FRESH_SLOTS: "0",
+      SAPHO_RERANK: "0",
+      SAPHO_ENABLE_ARDIA: "0",
     },
   },
   baseline_lexical: {
@@ -208,11 +208,11 @@ export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
     label: "Baseline lexical (precision toggles off)",
     description: "Disables 2-pass buzzword search, 1-hop trail following, fresh-gem reservation, X/Ardia, and local reranker for clean ablation.",
     env: {
-      RESEARCH_MCP_DISABLE_TWO_PASS: "1",
-      RESEARCH_MCP_DISABLE_TRAIL_HOP: "1",
-      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "1",
-      RESEARCH_MCP_RERANK: "0",
-      RESEARCH_MCP_ENABLE_ARDIA: "0",
+      SAPHO_DISABLE_TWO_PASS: "1",
+      SAPHO_DISABLE_TRAIL_HOP: "1",
+      SAPHO_DISABLE_FRESH_SLOTS: "1",
+      SAPHO_RERANK: "0",
+      SAPHO_ENABLE_ARDIA: "0",
     },
   },
   precision_core: {
@@ -220,11 +220,11 @@ export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
     label: "Precision core (zero-key, no local reranker)",
     description: "Full zero-key precision pipeline (intent routing, --alt, 2-pass buzzwords, 1-hop trail, fresh-gem slots) with reranker & X explicitly off.",
     env: {
-      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
-      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
-      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
-      RESEARCH_MCP_RERANK: "0",
-      RESEARCH_MCP_ENABLE_ARDIA: "0",
+      SAPHO_DISABLE_TWO_PASS: "0",
+      SAPHO_DISABLE_TRAIL_HOP: "0",
+      SAPHO_DISABLE_FRESH_SLOTS: "0",
+      SAPHO_RERANK: "0",
+      SAPHO_ENABLE_ARDIA: "0",
     },
   },
   precision_rerank: {
@@ -232,11 +232,11 @@ export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
     label: "Precision + local ONNX cross-encoder reranker",
     description: "Full precision pipeline + local Xenova/ms-marco-MiniLM-L-6-v2 cross-encoder semantic reranking (X explicitly off).",
     env: {
-      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
-      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
-      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
-      RESEARCH_MCP_RERANK: "1",
-      RESEARCH_MCP_ENABLE_ARDIA: "0",
+      SAPHO_DISABLE_TWO_PASS: "0",
+      SAPHO_DISABLE_TRAIL_HOP: "0",
+      SAPHO_DISABLE_FRESH_SLOTS: "0",
+      SAPHO_RERANK: "1",
+      SAPHO_ENABLE_ARDIA: "0",
     },
   },
   precision_with_x: {
@@ -244,11 +244,11 @@ export const TOOL_VARIANT_PRESETS: Record<string, EvalV3ToolVariantSpec> = {
     label: "Precision + X/Twitter enabled",
     description: "Full precision pipeline with Ardia/X backend explicitly enabled (reranker off).",
     env: {
-      RESEARCH_MCP_DISABLE_TWO_PASS: "0",
-      RESEARCH_MCP_DISABLE_TRAIL_HOP: "0",
-      RESEARCH_MCP_DISABLE_FRESH_SLOTS: "0",
-      RESEARCH_MCP_RERANK: "0",
-      RESEARCH_MCP_ENABLE_ARDIA: "1",
+      SAPHO_DISABLE_TWO_PASS: "0",
+      SAPHO_DISABLE_TRAIL_HOP: "0",
+      SAPHO_DISABLE_FRESH_SLOTS: "0",
+      SAPHO_RERANK: "0",
+      SAPHO_ENABLE_ARDIA: "1",
     },
   },
 };

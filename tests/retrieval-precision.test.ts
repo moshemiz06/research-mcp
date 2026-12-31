@@ -331,7 +331,7 @@ describe("PR 1: Retrieval Precision Upgrades", () => {
     expect(rendered).toContain("pluralistic-bench");
   });
 
-  it("preserves Pass-2 buzzword discoveries even when Round 1 completely fills `limit` and isolates cache by RESEARCH_MCP_ENABLE_ARDIA", async () => {
+  it("preserves Pass-2 buzzword discoveries even when Round 1 completely fills `limit` and isolates cache by SAPHO_ENABLE_ARDIA", async () => {
     const registry = new SourceRegistry([
       makeMockAdapter("openalex", ["ai", "general"], () =>
         Array.from({ length: 6 }, (_, i) =>
@@ -393,7 +393,7 @@ describe("PR 1: Retrieval Precision Upgrades", () => {
     ];
     expect(allIds).toContain("github:org/pluralistic-toolkit");
 
-    // Verify RESEARCH_MCP_ENABLE_ARDIA isolates cache entries
+    // Verify SAPHO_ENABLE_ARDIA isolates cache entries
     let calls = 0;
     const cacheEngine = new ResearchEngine(
       new SourceRegistry([
@@ -403,18 +403,22 @@ describe("PR 1: Retrieval Precision Upgrades", () => {
         }),
       ]),
     );
-    const prev = process.env.RESEARCH_MCP_ENABLE_ARDIA;
+    const prev = process.env.SAPHO_ENABLE_ARDIA;
+    const prevLegacy = process.env.RESEARCH_MCP_ENABLE_ARDIA;
     try {
+      delete process.env.SAPHO_ENABLE_ARDIA;
       delete process.env.RESEARCH_MCP_ENABLE_ARDIA;
       await cacheEngine.search({ query: "personal alignment", domain: "ai" });
       await cacheEngine.search({ query: "personal alignment", domain: "ai" });
       expect(calls).toBe(1);
-      process.env.RESEARCH_MCP_ENABLE_ARDIA = "1";
+      process.env.SAPHO_ENABLE_ARDIA = "1";
       await cacheEngine.search({ query: "personal alignment", domain: "ai" });
       expect(calls).toBe(2);
     } finally {
-      if (prev === undefined) delete process.env.RESEARCH_MCP_ENABLE_ARDIA;
-      else process.env.RESEARCH_MCP_ENABLE_ARDIA = prev;
+      if (prev === undefined) delete process.env.SAPHO_ENABLE_ARDIA;
+      else process.env.SAPHO_ENABLE_ARDIA = prev;
+      if (prevLegacy === undefined) delete process.env.RESEARCH_MCP_ENABLE_ARDIA;
+      else process.env.RESEARCH_MCP_ENABLE_ARDIA = prevLegacy;
     }
   });
 });

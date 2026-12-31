@@ -8,6 +8,8 @@ interface CacheEntry<V> {
   expiresAt: number;
 }
 
+import { isSaphoEnvTrue } from "./env.js";
+
 export class TtlCache<V> {
   private readonly store = new Map<string, CacheEntry<V>>();
   private readonly maxEntries: number;
@@ -64,15 +66,11 @@ interface DiskCachePayload<V> {
 
 function defaultCacheRoot(): string {
   const xdgCache = process.env.XDG_CACHE_HOME?.trim() || join(homedir(), ".cache");
-  return join(xdgCache, "research-mcp");
+  return join(xdgCache, "sapho");
 }
 
 function isDiskCacheEnvDisabled(): boolean {
-  return (
-    process.env.RESEARCH_MCP_NO_DISK_CACHE === "1" ||
-    process.env.RESEARCH_MCP_NO_DISK_CACHE?.toLowerCase() === "true" ||
-    process.env.VITEST === "true"
-  );
+  return isSaphoEnvTrue("NO_DISK_CACHE") || process.env.VITEST === "true";
 }
 
 /**

@@ -53,20 +53,20 @@ const SORT_MODES = ["relevance", "recent", "popular"] as const;
 export function createResearchServer(engine = new ResearchEngine()): McpServer {
   const server = new McpServer(
     {
-      name: "research-mcp",
+      name: "sapho",
       version: "0.1.0",
     },
     {
       instructions: [
-        "research-mcp gives you stateless, live research across GitHub, Hugging Face, arXiv, OpenReview, OpenAlex (+ Crossref fallback), Europe PMC, curated engineering blogs, LessWrong, Kaggle/Zenodo, StackExchange, YouTube (with descriptions/transcripts), Hacker News, Bluesky, npm/crates/PyPI, and optional Reddit, X/Twitter & Exa backends.",
-        "Use two gears: call `research_pulse` (~0.7s) for quick reality checks on current versions, releases, models, papers, or fast-moving claims; call `research_brief` for a categorized landscape map (~20 items balanced across papers, code, models/datasets, blogs, and talks/community) plus deep dives when exploring a topic, comparing approaches, or brainstorming a project.",
+        "Sapho gives you stateless, live research across GitHub, Hugging Face, arXiv, OpenReview, OpenAlex (+ Crossref fallback), Europe PMC, curated engineering blogs, LessWrong, Kaggle/Zenodo, StackExchange, YouTube (with descriptions/transcripts), Hacker News, Bluesky, npm/crates/PyPI, and optional Reddit, X/Twitter & Exa backends.",
+        "Use two gears: call `sapho_pulse` (~0.7s) for quick reality checks on current versions, releases, models, papers, or fast-moving claims; call `sapho_brief` for a categorized landscape map (~20 items balanced across papers, code, models/datasets, blogs, and talks/community) plus deep dives when exploring a topic, comparing approaches, or brainstorming a project.",
         "Follow up with `inspect_artifact` (with optional `path` or `grep`) and `find_related` to verify specifics and surface trade-offs before synthesizing.",
       ].join(" "),
     },
   );
 
   server.registerTool(
-    "research_pulse",
+    "sapho_pulse",
     {
       title: "Fast Reality Check (System 1 Pulse)",
       description:
@@ -109,7 +109,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
   );
 
   server.registerTool(
-    "research_brief",
+    "sapho_brief",
     {
       title: "Full Research Landscape & Brief (System 2)",
       description:
@@ -133,7 +133,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         rerank: z
           .boolean()
           .optional()
-          .describe("Optional: apply local ONNX cross-encoder semantic reranker (default: env RESEARCH_MCP_RERANK)."),
+          .describe("Optional: apply local ONNX cross-encoder semantic reranker (default: env SAPHO_RERANK)."),
         recency: z.enum(RECENCY).default("any").describe("Recency window."),
         sort: z.enum(SORT_MODES).default("relevance").describe("Ranking mode."),
         limit: z.number().int().min(3).max(30).default(20).describe("Total clusters to include in the landscape map."),
@@ -193,7 +193,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
   );
 
   server.registerTool(
-    "research_search",
+    "sapho_search",
     {
       title: "Search Research & Open-Source Ecosystems",
       description:
@@ -226,7 +226,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
         rerank: z
           .boolean()
           .optional()
-          .describe("Optional: apply local ONNX cross-encoder semantic reranker (default: env RESEARCH_MCP_RERANK)."),
+          .describe("Optional: apply local ONNX cross-encoder semantic reranker (default: env SAPHO_RERANK)."),
         recency: z
           .enum(RECENCY)
           .default("any")
@@ -299,7 +299,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
   );
 
   server.registerTool(
-    "research_trending",
+    "sapho_trending",
     {
       title: "Trending Papers, Repos & Discussions",
       description:
@@ -345,7 +345,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
           .string()
           .min(1)
           .describe(
-            "URL or canonical ID from research_search (e.g., 'github:owner/repo', 'arxiv:2511.15755', 'hf:model:org/model', 'hn:12345', 'pypi:pydantic', or any https:// URL including .pdf).",
+            "URL or canonical ID from sapho_search (e.g., 'github:owner/repo', 'arxiv:2511.15755', 'hf:model:org/model', 'hn:12345', 'pypi:pydantic', or any https:// URL including .pdf).",
           ),
         path: z
           .string()
@@ -499,7 +499,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
             type: "text",
             text: [
               `Run a thorough prior-art and active-research sweep for: "${idea}".`,
-              `1. Run \`research_search\` with 2-3 complementary query angles (e.g., implementations/evals, recent papers, practitioner discussions${recency ? `, recency="${recency}"` : ""}).`,
+              `1. Run \`sapho_search\` with 2-3 complementary query angles (e.g., implementations/evals, recent papers, practitioner discussions${recency ? `, recency="${recency}"` : ""}).`,
               `2. Call \`inspect_artifact\` on the 2-4 highest-signal repos, papers, or HN threads so your summary reflects real experimental details (not just titles).`,
               `3. Use \`find_related\` on the most pivotal paper or repo to surface linked code, citing follow-ups, and community critique.`,
               `4. Synthesize a crisp brief covering:`,
@@ -532,7 +532,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
             type: "text",
             text: [
               `Give me a fresh radar brief on what builders and researchers are doing around: "${topic}".`,
-              `1. Call \`research_trending\` with topic="${topic}" AND \`research_search\` with recency="month", sort="recent".`,
+              `1. Call \`sapho_trending\` with topic="${topic}" AND \`sapho_search\` with recency="month", sort="recent".`,
               `2. Inspect the top 2-3 most interesting new artifacts with \`inspect_artifact\`.`,
               `3. Present the 5-8 highest-signal discoveries with why each one matters and links to the actual code/paper/thread.`,
             ].join("\n"),

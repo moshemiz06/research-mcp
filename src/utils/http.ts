@@ -1,4 +1,4 @@
-export const USER_AGENT = "research-mcp/0.1 (+https://github.com/research-mcp)";
+export const USER_AGENT = "sapho/0.1 (+https://github.com/moshemiz06/sapho)";
 
 export class HttpError extends Error {
   readonly status: number;

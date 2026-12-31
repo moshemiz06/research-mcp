@@ -15,6 +15,7 @@ import type {
   SourceSearchResult,
 } from "../types.js";
 import { DiskTtlCache, TtlCache } from "../utils/cache.js";
+import { getSaphoEnv } from "../utils/env.js";
 import { fetchJson, formatError } from "../utils/http.js";
 import {
   normalizeArxivId,
@@ -163,11 +164,11 @@ function authCacheScope(): string {
     process.env.EXA_API_KEY || "",
     process.env.REDDIT_CLIENT_ID || "",
     process.env.OPENALEX_API_KEY || "",
-    process.env.RESEARCH_MCP_X_PROVIDER || "",
-    process.env.RESEARCH_MCP_ENABLE_ARDIA || "",
-    process.env.RESEARCH_MCP_DISABLE_TWO_PASS || "",
-    process.env.RESEARCH_MCP_DISABLE_TRAIL_HOP || "",
-    process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS || "",
+    getSaphoEnv("X_PROVIDER") || "",
+    getSaphoEnv("ENABLE_ARDIA") || "",
+    getSaphoEnv("DISABLE_TWO_PASS") || "",
+    getSaphoEnv("DISABLE_TRAIL_HOP") || "",
+    getSaphoEnv("DISABLE_FRESH_SLOTS") || "",
   ].join("|");
   return sig.replace(/\|/g, "") === ""
     ? "default"
@@ -250,9 +251,9 @@ export class ResearchEngine {
       sort,
       limit,
       rerank,
-      rerankModel: rerank ? process.env.RESEARCH_MCP_RERANK_MODEL ?? "default" : null,
+      rerankModel: rerank ? getSaphoEnv("RERANK_MODEL") ?? "default" : null,
       filters: params.filters ?? null,
-      freshSlots: process.env.RESEARCH_MCP_DISABLE_FRESH_SLOTS !== "1",
+      freshSlots: getSaphoEnv("DISABLE_FRESH_SLOTS") !== "1",
     });
 
     const loadSearch = async (): Promise<ResearchSearchOutput> => {
@@ -749,7 +750,7 @@ export class ResearchEngine {
     // Hugging Face, HN, and Bluesky benefit from the newly discovered terminology.
     const twoPassEnabled =
       params.enableTwoPass !== false &&
-      process.env.RESEARCH_MCP_DISABLE_TWO_PASS !== "1" &&
+      getSaphoEnv("DISABLE_TWO_PASS") !== "1" &&
       !params.sources;
     let discoveredTerms: string[] = [];
 
@@ -945,7 +946,7 @@ export class ResearchEngine {
 
     // 1-step trail following (linked repos/HF assets + newest citing papers for the #1 paper)
     const trailHopEnabled =
-      params.enableTrailHop !== false && process.env.RESEARCH_MCP_DISABLE_TRAIL_HOP !== "1";
+      params.enableTrailHop !== false && getSaphoEnv("DISABLE_TRAIL_HOP") !== "1";
     let trailDiscoveries: BriefTrailDiscoveries | undefined;
 
     if (trailHopEnabled && deepDives.length > 0) {

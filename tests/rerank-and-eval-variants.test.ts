@@ -37,18 +37,22 @@ function makeCluster(id: string, title: string, summary: string, score: number, 
 }
 
 describe("PR 3: Local Semantic Reranker & Eval v3 Variant A/B Testing", () => {
-  it("toggles local reranker via explicit flag or RESEARCH_MCP_RERANK env var", () => {
-    const prev = process.env.RESEARCH_MCP_RERANK;
+  it("toggles local reranker via explicit flag or SAPHO_RERANK env var", () => {
+    const prev = process.env.SAPHO_RERANK;
+    const prevLegacy = process.env.RESEARCH_MCP_RERANK;
     try {
+      delete process.env.SAPHO_RERANK;
       delete process.env.RESEARCH_MCP_RERANK;
       expect(isLocalRerankEnabled()).toBe(false);
       expect(isLocalRerankEnabled(true)).toBe(true);
-      process.env.RESEARCH_MCP_RERANK = "1";
+      process.env.SAPHO_RERANK = "1";
       expect(isLocalRerankEnabled()).toBe(true);
       expect(isLocalRerankEnabled(false)).toBe(false);
     } finally {
-      if (prev === undefined) delete process.env.RESEARCH_MCP_RERANK;
-      else process.env.RESEARCH_MCP_RERANK = prev;
+      if (prev === undefined) delete process.env.SAPHO_RERANK;
+      else process.env.SAPHO_RERANK = prev;
+      if (prevLegacy === undefined) delete process.env.RESEARCH_MCP_RERANK;
+      else process.env.RESEARCH_MCP_RERANK = prevLegacy;
     }
   });
 
@@ -117,8 +121,8 @@ describe("PR 3: Local Semantic Reranker & Eval v3 Variant A/B Testing", () => {
     expect(webTrials.every((t) => t.toolVariant === "default")).toBe(true);
     expect(resCoreTrials.length).toBe(webTrials.length);
     expect(resRerankTrials.length).toBe(webTrials.length);
-    expect(resRerankTrials[0]!.toolEnv?.RESEARCH_MCP_RERANK).toBe("1");
-    expect(resCoreTrials[0]!.toolEnv?.RESEARCH_MCP_RERANK).toBe("0");
+    expect(resRerankTrials[0]!.toolEnv?.SAPHO_RERANK).toBe("1");
+    expect(resCoreTrials[0]!.toolEnv?.SAPHO_RERANK).toBe("0");
     // Hard track only -> no control tasks included
     expect(mixedPlan.trials.every((t) => t.track === "hard")).toBe(true);
   });

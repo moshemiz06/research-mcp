@@ -177,7 +177,7 @@ export function parseVttTranscript(vtt: string): string {
 async function fetchTranscriptViaYtDlp(videoId: string): Promise<string | undefined> {
   let tmpDir: string | undefined;
   try {
-    tmpDir = await mkdtemp(join(tmpdir(), "research-mcp-yt-"));
+    tmpDir = await mkdtemp(join(tmpdir(), "sapho-yt-"));
     await execFileAsync(
       "yt-dlp",
       [

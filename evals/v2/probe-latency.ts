@@ -32,13 +32,13 @@ async function runCliTiming(
       : ["brief", query, "--no-saved", "--no-cache"];
   // Isolate XDG_CACHE_HOME per trial so engine cache AND persistent blog RSS index
   // never bleed between pulse and brief runs, while keeping HOME intact for gh auth.
-  const isolatedCacheDir = await mkdtemp(join(tmpdir(), "research-probe-cache-"));
+  const isolatedCacheDir = await mkdtemp(join(tmpdir(), "sapho-probe-cache-"));
   const t0 = Date.now();
   try {
     const { stdout } = await execFileAsync(cliBin, args, {
       timeout: timeoutMs,
       maxBuffer: 5 * 1024 * 1024,
-      env: { ...process.env, XDG_CACHE_HOME: isolatedCacheDir, RESEARCH_MCP_NO_LOG: "1" },
+      env: { ...process.env, XDG_CACHE_HOME: isolatedCacheDir, SAPHO_NO_LOG: "1" },
     });
     return { ms: Date.now() - t0, ok: true, chars: stdout.length, timedOut: false };
   } catch (err) {

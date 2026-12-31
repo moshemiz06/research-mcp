@@ -11,6 +11,7 @@ import type {
   SourceAdapter,
   SourceSearchResult,
 } from "../types.js";
+import { getSaphoEnv, isSaphoEnvTrue } from "../utils/env.js";
 import { fetchJson, formatError, truncateText } from "../utils/http.js";
 import {
   classifyUrl,
@@ -38,7 +39,7 @@ async function hasArdiaBinary(): Promise<boolean> {
 }
 
 export async function resolveXBackend(): Promise<XBackend> {
-  const explicit = process.env.RESEARCH_MCP_X_PROVIDER?.trim().toLowerCase();
+  const explicit = getSaphoEnv("X_PROVIDER")?.trim().toLowerCase();
   if (explicit === "off" || explicit === "none") return "none";
   if (explicit === "xai") return process.env.XAI_API_KEY?.trim() ? "xai" : "none";
   if (explicit === "xapi") return process.env.X_BEARER_TOKEN?.trim() ? "xapi" : "none";
@@ -370,7 +371,7 @@ interface ArdiaTweetRow {
 
 async function searchViaArdia(query: SearchQuery): Promise<ResearchArtifact[]> {
   // Isolate Ardia session in a dedicated temp cwd so we NEVER affect the user's own Ardia tabs or cwd session.
-  const sessionDir = await mkdtemp(join(tmpdir(), "research-mcp-ardia-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "sapho-ardia-"));
   const mode = query.sort === "recent" ? "live" : "top";
   const qParts = [query.query.trim()];
   if (query.filters?.xHandles && query.filters.xHandles.length > 0) {
@@ -490,8 +491,8 @@ interface ArdiaGrokOutput {
 }
 
 async function searchViaArdiaGrok(query: SearchQuery): Promise<ResearchArtifact[]> {
-  const sessionDir = await mkdtemp(join(tmpdir(), "research-mcp-grok-"));
-  const grokUrl = process.env.RESEARCH_MCP_GROK_URL?.trim() || "https://x.com/i/grok";
+  const sessionDir = await mkdtemp(join(tmpdir(), "sapho-grok-"));
+  const grokUrl = getSaphoEnv("GROK_URL")?.trim() || "https://x.com/i/grok";
   const handleHint =
     query.filters?.xHandles && query.filters.xHandles.length > 0
       ? ` Focus especially on posts from: ${query.filters.xHandles.join(", ")}.`
@@ -555,7 +556,7 @@ const extractResponse = (tailAnchor) => {
   }
   if (/sign up to continue|sign in to continue|create your account/i.test(body.slice(0, 1800))) {
     return {
-      blocked: 'Grok requires a signed-in account in Ardia. Sign in once at x.com (or set RESEARCH_MCP_GROK_URL=https://grok.com) in Ardia, then re-run --with-x.',
+      blocked: 'Grok requires a signed-in account in Ardia. Sign in once at x.com (or set SAPHO_GROK_URL=https://grok.com) in Ardia, then re-run --with-x.',
       stillSearching: false,
       after: '',
       urls: [],
@@ -719,19 +720,18 @@ export class XAdapter implements SourceAdapter {
     }
     if (backend === "ardia-grok") {
       const alwaysOn =
-        process.env.RESEARCH_MCP_ENABLE_ARDIA === "1" ||
-        process.env.RESEARCH_MCP_ENABLE_ARDIA?.toLowerCase() === "true" ||
-        process.env.RESEARCH_MCP_X_PROVIDER?.toLowerCase() === "ardia-grok";
+        isSaphoEnvTrue("ENABLE_ARDIA") ||
+        getSaphoEnv("X_PROVIDER")?.toLowerCase() === "ardia-grok";
       return {
         id: this.id,
         name: this.name,
         available: true,
         // Opt-in via --with-x / --sources x by default so routine searches stay ~1s fast
         configured: alwaysOn,
-        backend: `Local Ardia Grok (${process.env.RESEARCH_MCP_GROK_URL?.trim() || "https://x.com/i/grok"}, background tab)`,
+        backend: `Local Ardia Grok (${getSaphoEnv("GROK_URL")?.trim() || "https://x.com/i/grok"}, background tab)`,
         setupHint: alwaysOn
           ? undefined
-          : "Ready at $0 via Ardia Grok — pass `--with-x` or `--sources x` (or set RESEARCH_MCP_ENABLE_ARDIA=1 to include in every search).",
+          : "Ready at $0 via Ardia Grok — pass `--with-x` or `--sources x` (or set SAPHO_ENABLE_ARDIA=1 to include in every search).",
         domains: [...this.domains],
       };
     }
@@ -752,7 +752,7 @@ export class XAdapter implements SourceAdapter {
       configured: false,
       reason: "No X/Twitter backend configured",
       setupHint:
-        "Configure one of: XAI_API_KEY (xAI Grok x_search), X_BEARER_TOKEN (X API v2), or RESEARCH_MCP_ENABLE_ARDIA=1 (uses your local Ardia Grok/X session at $0; set RESEARCH_MCP_X_PROVIDER=ardia-grok or ardia).",
+        "Configure one of: XAI_API_KEY (xAI Grok x_search), X_BEARER_TOKEN (X API v2), or SAPHO_ENABLE_ARDIA=1 (uses your local Ardia Grok/X session at $0; set SAPHO_X_PROVIDER=ardia-grok or ardia).",
       domains: [...this.domains],
     };
   }
@@ -766,7 +766,7 @@ export class XAdapter implements SourceAdapter {
         artifacts: [],
         durationMs: Date.now() - started,
         warning:
-          "X/Twitter source is not configured. Set XAI_API_KEY (xAI x_search), X_BEARER_TOKEN (X API v2), or RESEARCH_MCP_ENABLE_ARDIA=1 (local Ardia Grok/X).",
+          "X/Twitter source is not configured. Set XAI_API_KEY (xAI x_search), X_BEARER_TOKEN (X API v2), or SAPHO_ENABLE_ARDIA=1 (local Ardia Grok/X).",
       };
     }
 
