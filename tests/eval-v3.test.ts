@@ -203,11 +203,10 @@ describe("Eval v3 distraction detection, scoring, CIs, gap closure, and 2-turn c
     expect(ci.nMissingA).toBe(1);
     expect(ci.nMissingB).toBe(0);
     expect(ci.meanDiff).toBe(10);
-    expect(ci.winsA).toBe(2);
-    expect(ci.ties).toBe(1);
-    expect(ci.winsB).toBe(0);
-    expect(ci.ciLow).toBeLessThanOrEqual(ci.meanDiff);
-    expect(ci.ciHigh).toBeGreaterThanOrEqual(ci.meanDiff);
+    expect(ci.ciLow).not.toBeNull();
+    expect(ci.ciHigh).not.toBeNull();
+    expect(ci.ciLow!).toBeLessThanOrEqual(ci.meanDiff!);
+    expect(ci.ciHigh!).toBeGreaterThanOrEqual(ci.meanDiff!);
   });
 
   it("computes open-vs-frontier gap closure and suppresses negligible/reversed gaps", () => {

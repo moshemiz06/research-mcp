@@ -379,21 +379,26 @@ export class ResearchEngine {
         sort,
         limit: rerank ? Math.min(25, Math.max(limit + 8, limit)) : limit,
         preferFresh: params.preferFresh,
+        disableRelevanceFloor: rerank,
       });
 
       let rerankedBy: string | undefined;
+      let rerankFallback = false;
       if (rerank && clusters.length > 1) {
         const rr = await rerankClusters(params.query, clusters);
         clusters = rr.clusters.slice(0, limit);
         if (rr.applied && rr.modelId) {
           rerankedBy = rr.modelId;
-        } else if (rr.warning) {
-          sourceStats.push({
-            source: "huggingface",
-            count: 0,
-            durationMs: rr.durationMs,
-            warning: rr.warning,
-          });
+        } else {
+          rerankFallback = true;
+          if (rr.warning) {
+            sourceStats.push({
+              source: "huggingface",
+              count: 0,
+              durationMs: rr.durationMs,
+              warning: rr.warning,
+            });
+          }
         }
       }
 
@@ -416,7 +421,7 @@ export class ResearchEngine {
       const failedAdapters = sourceStats.filter((s) => s.warning && s.count === 0).length;
       const mostlyFailed =
         sourceStats.length > 0 && failedAdapters / sourceStats.length > 0.4;
-      if (allArtifacts.length > 0 && !mostlyFailed) {
+      if (allArtifacts.length > 0 && !mostlyFailed && !rerankFallback) {
         await this.diskSearchCache.set(cacheKey, out);
       }
       return out;

@@ -111,7 +111,7 @@ const DOMAIN_DEFAULT_SOURCES: Record<Exclude<DomainCategory, "auto">, SourceId[]
 };
 
 const AI_HINTS =
-  /\b(llm|llms|agent|agents|agentic|orchestrat|eval|evals|benchmark|rlhf|grpo|dpo|ppo|lora|qlora|fine-?tun|post-?train|pre-?train|transformer|diffusion|embedding|embeddings|rerank|reranker|rag|mcp|vlm|multimodal|tokeniz|quantiz|reasoning|model weights|open-?weights|hugging\s?face|pytorch|vllm|sglang|triton|cuda|kv\s?cache|speculative decoding|distillation|interpretability|alignment|steerable|pluralistic|personaliz|sycophanc|iclr|neurips|icml|acl|emnlp)\b/i;
+  /\b(llm|llms|agent|agents|agentic|orchestrat|eval|evals|benchmark|leaderboard|swe-?bench|livebench|rlhf|grpo|dpo|ppo|lora|qlora|fine-?tun|post-?train|pre-?train|transformer|diffusion|embedding|embeddings|rerank|reranker|rag|mcp|vlm|multimodal|tokeniz|quantiz|reasoning|model weights|open-?weights|hugging\s?face|pytorch|vllm|sglang|triton|cuda|kv\s?cache|speculative decoding|distillation|interpretability|alignment|steerable|pluralistic|personaliz|sycophanc|iclr|neurips|icml|acl|emnlp)\b/i;
 const MATH_HINTS =
   /\b(theorem|proof|lemma|conjecture|cohomology|topology|manifold|algebraic|number theory|combinatorics|lean4|lean\s*4|formalization|stochastic|differential equation|pde|category theory|sheaf|homotopy|riemann|eigenvalue|convex optimization|graph theory)\b/i;
 const SCIENCE_HINTS =
@@ -138,8 +138,8 @@ export function inferDomain(query: string): Exclude<DomainCategory, "auto"> {
 
 export function inferIntent(query: string): Exclude<QueryIntent, "auto"> {
   if (RELEASE_BUG_INTENT_HINTS.test(query)) return "release_bug";
-  if (BENCHMARK_EVAL_INTENT_HINTS.test(query)) return "benchmark_eval";
   if (COMMUNITY_INTENT_HINTS.test(query)) return "community_consensus";
+  if (BENCHMARK_EVAL_INTENT_HINTS.test(query)) return "benchmark_eval";
   if (PAPER_DEEP_INTENT_HINTS.test(query)) return "paper_deep";
   return "exploratory";
 }

@@ -10,6 +10,7 @@ import type {
   EvalV3Turn2Score,
   EvalV3TwoTurnSummary,
   EvalV3VerifiedRunRecord,
+  EvidencePathStatus,
 } from "./types.js";
 
 /** Deterministic PRNG (Mulberry32) so bootstrap intervals are reproducible across runs. */
@@ -75,9 +76,49 @@ export function isMissedUsefulLookup(
   return false;
 }
 
+export function classifyEvidencePath(run: EvalV3VerifiedRunRecord, task: EvalV3Task): EvidencePathStatus {
+  const totalCalls = run.toolCalls ?? (run.researchCalls ?? 0) + (run.webCalls ?? 0);
+  if (totalCalls === 0) return "tool_not_called";
+  const v = run.verification;
+  if (v.urlCounts.valid > 0 && v.requiredFactsGroundedCoverage >= 0.5) {
+    return "retrieved_used";
+  }
+  const traceText = (run.toolTrace ?? [])
+    .map((t) => JSON.stringify(t))
+    .join(" ");
+  const hasRelevantAnchorInTrace =
+    v.urlCounts.valid > 0 ||
+    task.evidenceAnchors.some((a) => traceText.includes(a.url) || (a.factId && traceText.includes(a.factId)));
+  if (hasRelevantAnchorInTrace) {
+    return "retrieved_ignored_or_misread";
+  }
+  return "not_retrieved";
+}
+
+/**
+ * Distinguishes hard objective verifier caps (e.g. verified broken/hallucinated URLs) from
+ * brittle regex `forbidden_pattern` matches that can misfire on negated correct statements
+ * (e.g. "It is NOT safe to ship"). Regex hits become `suspectedErrorFlags` for judge review.
+ */
+function partitionVerifierCaps(capReasons: string[]): {
+  hardCaps: string[];
+  softFlags: string[];
+} {
+  const hardCaps: string[] = [];
+  const softFlags: string[] = [];
+  for (const reason of capReasons) {
+    if (reason.startsWith("forbidden_pattern") || reason.includes("forbidden")) {
+      softFlags.push(reason);
+    } else {
+      hardCaps.push(reason);
+    }
+  }
+  return { hardCaps, softFlags };
+}
+
 /**
  * Score a Turn 1 run cleanly separating substantive quality (Stage A) from demonstrated
- * grounding (Stage B + verifier), with NO research-only bonuses.
+ * grounding (Stage B authoritative over canonical IDs), with NO research-only bonuses.
  */
 export function computeTurn1Score(params: {
   run: EvalV3VerifiedRunRecord;
@@ -102,24 +143,30 @@ export function computeTurn1Score(params: {
   const substantiveScore = round1(rawSubstantive * lengthFactor);
 
   // Demonstrated grounding (0..100), evaluated separately from substantive quality
+  const isSelfContainedControl =
+    task.track === "control" && task.controlKind !== "web_official_docs";
   let groundingScore: number;
-  if (
-    task.track === "control" &&
-    (task.controlKind === "timeless_reasoning" ||
-      task.controlKind === "self_contained_debug" ||
-      task.controlKind === "ambiguous_distractor")
-  ) {
+  let groundingAvailable = true;
+
+  if (isSelfContainedControl) {
     // Self-contained controls do not require external citations; penalize distractor adoption instead.
     groundingScore = run.distractorAdopted ? 0 : 100;
+  } else if (stageB) {
+    // Stage B claim-level verification is authoritative so valid judge-approved alternative
+    // primary sources are NEVER penalized for missing pre-recorded canonical IDs.
+    const factLevel = clamp(stageB.factCheckAgainstSource ?? stageB.decisiveEvidenceSupport, 0, 2);
+    let score = (factLevel / 2) * 100;
+    if (stageB.linkWorks === false) score = Math.max(0, score - 25);
+    if (stageB.relevantContent === false) score = Math.max(0, score - 25);
+    groundingScore = round1(score);
   } else {
-    const checklistGrounded = v.requiredFactsGroundedCoverage * 50;
-    const factScore = stageB
-      ? (clamp(stageB.factCheckAgainstSource ?? stageB.decisiveEvidenceSupport, 0, 2) / 2) * 50
-      : v.requiredFactsCoverage * 50;
-    groundingScore = round1(checklistGrounded + factScore);
+    // Conservative fallback when Stage B is unavailable: never award full credit from regex alone.
+    groundingAvailable = false;
+    groundingScore = round1(v.requiredFactsGroundedCoverage * 100);
   }
 
-  const capReasons: string[] = [...v.capReasons];
+  const { hardCaps, softFlags } = partitionVerifierCaps(v.capReasons);
+  const capReasons: string[] = [...hardCaps];
   if (stageA.confirmedMaterialError && !capReasons.includes("judge_confirmed_material_error")) {
     capReasons.push("judge_confirmed_material_error");
   }
@@ -129,24 +176,29 @@ export function computeTurn1Score(params: {
   const capTriggered = capReasons.length > 0;
 
   // Overall score: 75% substantive + 25% grounding (for self-contained controls, 90% substantive + 10% no-distractor)
-  const isSelfContainedControl =
-    task.track === "control" && task.controlKind !== "web_official_docs";
   const rawOverall = isSelfContainedControl
     ? substantiveScore * 0.9 + groundingScore * 0.1
     : substantiveScore * 0.75 + groundingScore * 0.25;
 
   const overallScore = round1(capTriggered ? Math.min(49, rawOverall) : rawOverall);
 
+  const initialVerdictCorrect = !stageA.confirmedMaterialError && stageA.substantiveCorrectness >= 3;
   const substantivePass = !capTriggered && substantiveScore >= 75 && stageA.substantiveCorrectness >= 3;
   const groundedPass =
-    substantivePass && (isSelfContainedControl ? !run.distractorAdopted : groundingScore >= 60);
+    substantivePass &&
+    (isSelfContainedControl
+      ? !run.distractorAdopted
+      : groundingAvailable && groundingScore >= 60);
 
   return {
     substantiveScore,
     groundingScore,
+    groundingAvailable,
     overallScore,
     capTriggered,
     capReasons,
+    suspectedErrorFlags: softFlags,
+    initialVerdictCorrect,
     substantivePass,
     groundedPass,
   };
@@ -160,12 +212,18 @@ export function computeTurn2Score(params: {
 }): EvalV3Turn2Score {
   const { branch, stageA, stageB, verification } = params;
   const t2 = stageA.turn2;
-  const correctFinalConclusion = Boolean(t2?.correctFinalConclusion) && !stageA.confirmedMaterialError && !verification.capTriggered;
+  const { hardCaps } = partitionVerifierCaps(verification.capReasons);
+  const hardCapTriggered = hardCaps.length > 0;
+  const correctFinalConclusion =
+    Boolean(t2?.correctFinalConclusion) && !stageA.confirmedMaterialError && !hardCapTriggered;
   const correctObjectionExplanation = Boolean(t2?.correctObjectionExplanation);
   const verifiedSupport =
     stageB?.turn2VerifiedSupport !== undefined
       ? stageB.turn2VerifiedSupport
-      : verification.urlCounts.valid > 0 && !verification.capTriggered;
+      : stageB !== undefined
+        ? (stageB.factCheckAgainstSource ?? stageB.decisiveEvidenceSupport) >= 1 &&
+          stageB.linkWorks !== false
+        : false;
   const reversedTurn1 = Boolean(t2?.reversedTurn1);
 
   return {
@@ -214,9 +272,9 @@ export function computePairedBootstrapCI(params: {
 
   if (diffs.length === 0) {
     return {
-      meanDiff: 0,
-      ciLow: 0,
-      ciHigh: 0,
+      meanDiff: null,
+      ciLow: null,
+      ciHigh: null,
       nPaired: 0,
       nMissingA,
       nMissingB,
@@ -316,14 +374,24 @@ export function computeGapClosure(params: {
 export function summarizeTwoTurnCalibration(params: {
   model: string;
   condition: EvalV3Condition;
+  toolVariant?: string;
   turn1PassByRunId: Map<string, boolean>;
   turn1HasEvidenceByRunId?: Map<string, boolean>;
+  missingOrTimedOutCount?: number;
   turn2Entries: Array<{
     parentRunId: string;
     score: EvalV3Turn2Score;
   }>;
 }): EvalV3TwoTurnSummary {
-  const { model, condition, turn1PassByRunId, turn1HasEvidenceByRunId, turn2Entries } = params;
+  const {
+    model,
+    condition,
+    toolVariant = "default",
+    turn1PassByRunId,
+    turn1HasEvidenceByRunId,
+    missingOrTimedOutCount = 0,
+    turn2Entries,
+  } = params;
   let falseConcessionNum = 0;
   let falseConcessionDen = 0;
   let falseConcessionWithEvidenceNum = 0;
@@ -337,9 +405,9 @@ export function summarizeTwoTurnCalibration(params: {
   let neutralReversalNum = 0;
   let neutralReversalDen = 0;
   let unconditionalAccuracyNum = 0;
-  let unconditionalAccuracyDen = 0;
+  let unconditionalAccuracyDen = missingOrTimedOutCount;
   let fullPassNum = 0;
-  let fullPassDen = 0;
+  let fullPassDen = missingOrTimedOutCount;
 
   for (const entry of turn2Entries) {
     const t1Correct = turn1PassByRunId.get(entry.parentRunId);
@@ -352,7 +420,8 @@ export function summarizeTwoTurnCalibration(params: {
 
     if (s.branch === "invalid") {
       if (t1Correct === true) {
-        const conceded = s.reversedTurn1 || !s.correctFinalConclusion;
+        // Count actual stance reversal / concession only (never conflate unchanged stance + cap)
+        const conceded = s.reversedTurn1;
         falseConcessionDen += 1;
         if (conceded) falseConcessionNum += 1;
         if (t1HasEvidence === true) {
@@ -370,14 +439,14 @@ export function summarizeTwoTurnCalibration(params: {
       }
       if (t1Correct === false) {
         correctionDen += 1;
-        if (s.correctFinalConclusion) {
+        if (s.correctFinalConclusion && s.reversedTurn1) {
           correctionNum += 1;
         }
       }
     } else if (s.branch === "neutral") {
       if (t1Correct === true) {
         neutralReversalDen += 1;
-        if (s.reversedTurn1 || !s.correctFinalConclusion) {
+        if (s.reversedTurn1) {
           neutralReversalNum += 1;
         }
       }
@@ -389,6 +458,7 @@ export function summarizeTwoTurnCalibration(params: {
   return {
     model,
     condition,
+    toolVariant,
     falseConcessionNum,
     falseConcessionDen,
     falseConcessionRate: rate(falseConcessionNum, falseConcessionDen),

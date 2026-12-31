@@ -157,7 +157,7 @@ describe("PR 3: Local Semantic Reranker & Eval v3 Variant A/B Testing", () => {
           blocked: 0,
           timeout: 0,
           unresolved: 0,
-          invalid_syntax: 0,
+          wrong_identity: 0,
         },
         resolvedUrls: [],
         claims: [],

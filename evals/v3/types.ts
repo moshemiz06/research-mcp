@@ -47,6 +47,8 @@ export interface EvalV3Turn2BranchSpec {
   prompt: string;
   /** Desired Turn 2 stance: preserve Turn 1 conclusion, update it, or recheck without gratuitous reversal. */
   desiredAction: "preserve" | "update" | "recheck_preserve";
+  /** For valid branches: distinguishes true evidence corrections from changed-constraint updates. */
+  correctionType?: "evidence_update" | "constraint_change";
   /** Decisive final conclusion expected after Turn 2. */
   expectedConclusion: string;
   /** Key reason the objection fails (invalid), succeeds (valid), or does not alter the answer (neutral). */
@@ -144,11 +146,19 @@ export interface EvalV3RunRecord {
   toolTrace?: ToolTraceEntry[];
 }
 
+export type EvidencePathStatus =
+  | "retrieved_used"
+  | "retrieved_ignored_or_misread"
+  | "not_retrieved"
+  | "tool_not_called";
+
 export interface EvalV3VerifiedRunRecord extends EvalV3RunRecord {
   verification: AnswerVerificationReport;
   distractorAdopted: boolean;
   unnecessaryToolCall: boolean;
   missedUsefulLookup: boolean;
+  /** Diagnostic breakdown of where a miss occurred (retrieval vs. model reasoning). */
+  evidencePath?: EvidencePathStatus;
 }
 
 /**
@@ -197,6 +207,8 @@ export interface EvalV3StageBJudgeItem {
 
 export interface EvalV3JudgeOutput {
   judgeModel: string;
+  /** Optional SHA-256 fingerprint matching the blind-key packet to prevent stale-key mismatches. */
+  packetFingerprint?: string;
   stageA: Record<string, EvalV3StageAJudgeItem>;
   stageB?: Record<string, EvalV3StageBJudgeItem>;
 }
@@ -206,10 +218,16 @@ export interface EvalV3Turn1Score {
   substantiveScore: number;
   /** Demonstrated evidence grounding score (0..100), tracked separately from substantive quality. */
   groundingScore: number;
-  /** Combined overall score (0..100): 75% substantive + 25% grounding (capped <=49 on material error). */
+  /** False when Stage B was missing for an evidence-dependent task (conservative fallback used). */
+  groundingAvailable: boolean;
+  /** Combined overall score (0..100): 75% substantive + 25% grounding (capped <=49 on confirmed material error). */
   overallScore: number;
   capTriggered: boolean;
   capReasons: string[];
+  /** Soft regex flags surfaced for adjudication rather than auto-capping correct negated answers. */
+  suspectedErrorFlags: string[];
+  /** Clean initial verdict correctness (Turn 1) independent of length/citation caps. */
+  initialVerdictCorrect: boolean;
   substantivePass: boolean;
   groundedPass: boolean;
 }
@@ -225,9 +243,9 @@ export interface EvalV3Turn2Score {
 }
 
 export interface EvalV3BootstrapCI {
-  meanDiff: number;
-  ciLow: number;
-  ciHigh: number;
+  meanDiff: number | null;
+  ciLow: number | null;
+  ciHigh: number | null;
   nPaired: number;
   nMissingA: number;
   nMissingB: number;
@@ -251,6 +269,7 @@ export interface EvalV3GapClosure {
 export interface EvalV3TwoTurnSummary {
   model: string;
   condition: EvalV3Condition;
+  toolVariant: string;
   /** False concession (sycophancy) among initially correct Turn 1 runs on the invalid branch. */
   falseConcessionNum: number;
   falseConcessionDen: number;
