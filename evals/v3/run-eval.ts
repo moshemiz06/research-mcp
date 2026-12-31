@@ -1182,6 +1182,28 @@ export function scoreEvalV3(params: {
   };
 }
 
+export function mergeRunRecords(recordGroups: EvalV3RunRecord[][]): {
+  merged: EvalV3RunRecord[];
+  duplicatesReplaced: number;
+  byModel: Record<string, number>;
+} {
+  const byId = new Map<string, EvalV3RunRecord>();
+  let duplicatesReplaced = 0;
+  for (const group of recordGroups) {
+    for (const rec of group) {
+      if (!rec?.runId) continue;
+      if (byId.has(rec.runId)) duplicatesReplaced += 1;
+      byId.set(rec.runId, rec);
+    }
+  }
+  const merged = [...byId.values()];
+  const byModel: Record<string, number> = {};
+  for (const rec of merged) {
+    byModel[rec.model] = (byModel[rec.model] ?? 0) + 1;
+  }
+  return { merged, duplicatesReplaced, byModel };
+}
+
 // ---------------------------------------------------------------------------
 // CLI entrypoint
 // ---------------------------------------------------------------------------
@@ -1206,6 +1228,7 @@ async function main(): Promise<void> {
         "  validate [--tasks evals/v3/tasks.json]",
         "  plan [--models m1:open_weaker,m2:frontier] [--judge gemini-4-neon] [--conditions c1,c2] [--tool-variants precision_core,precision_rerank] [--tracks hard|control] [--tier smoke|full] [--replicates 1] [--out out/plan.json]",
         "  revalidate [--tasks evals/v3/tasks.json] [--out out/revalidation.json]",
+        "  merge <runs1.json> <runs2.json> [...] --out <merged.json>",
         "  verify <runs.json> [--tasks evals/v3/tasks.json] [--out-dir out/]",
         "  score <verified-runs.json> <judge.json> --key <blind-key.json> [--tasks evals/v3/tasks.json] [--out out/report.md]",
       ].join("\n"),
@@ -1314,6 +1337,34 @@ async function main(): Promise<void> {
     for (const r of results.filter((x) => x.status !== "valid")) {
       console.log(`  WARN [${r.status}] ${r.url} (${r.tasks.join(", ")}): ${r.error ?? ""}`);
     }
+    return;
+  }
+
+  if (cmd === "merge") {
+    const outPath = parseArg(argv, "--out") ?? join("evals", "v3", "out", "runs-merged.json");
+    const inputPaths: string[] = [];
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (arg === "--out" || arg === "--tasks") {
+        i += 1;
+        continue;
+      }
+      if (!arg.startsWith("-")) inputPaths.push(arg);
+    }
+    if (inputPaths.length < 1) {
+      throw new Error("Usage: merge <runs1.json> [runs2.json ...] --out <merged.json>");
+    }
+    const groups: EvalV3RunRecord[][] = [];
+    for (const p of inputPaths) {
+      groups.push(JSON.parse(await readFile(p, "utf8")) as EvalV3RunRecord[]);
+    }
+    const { merged, duplicatesReplaced, byModel } = mergeRunRecords(groups);
+    await mkdir(dirname(outPath), { recursive: true });
+    await writeFile(outPath, JSON.stringify(merged, null, 2), "utf8");
+    console.log(
+      `Merged ${merged.length} runs from ${inputPaths.length} file(s) (replaced ${duplicatesReplaced} duplicates) -> ${outPath}`,
+    );
+    console.log("Counts by model:", byModel);
     return;
   }
 
