@@ -86,13 +86,34 @@ npx tsx evals/v3/run-eval.ts plan \
   --tier smoke \
   --out evals/v3/out/plan-ab-rerank.json
 
-# 4. Verify candidate runs and generate leak-free Stage A & Stage B blind judge packets
+# 4. (Optional) Merge a friend's Claude Max run slice with your local DeepSeek + GPT 6.3 runs
+npx tsx evals/v3/run-eval.ts merge \
+  evals/v3/out/local-runs.json \
+  evals/v3/out/claude-runs.json \
+  --out evals/v3/out/runs.json
+
+# 5. Verify candidate runs and generate leak-free Stage A & Stage B blind judge packets
 npx tsx evals/v3/run-eval.ts verify evals/v3/out/runs.json --out-dir evals/v3/out/
 
-# 5. Score blind judge output and generate report.md + summary.json
+# 6. Score blind judge output and generate report.md + summary.json
 npx tsx evals/v3/run-eval.ts score \
   evals/v3/out/verified-runs.json \
   evals/v3/out/judge.json \
   --key evals/v3/out/blind-key.json \
   --out evals/v3/out/report.md
+```
+
+## Running the Claude Slice on a Friend's Machine (Auto-Resuming & Isolated)
+
+Use `evals/v3/run-claude-friend.ts` to run ONLY the Claude slice on a separate machine with a Claude Max subscription:
+- Spawns isolated `claude -p` calls (`--no-session-persistence`, `--setting-sources ""`, `--strict-mcp-config`, `--permission-mode dontAsk`, empty temp `cwd`, and strict per-condition tool locks).
+- Strips `CLAUDECODE` env vars so it works even when kicked off from inside an interactive Claude Code session.
+- Auto-saves every completed trial to `claude-runs.jsonl` and resumes automatically if interrupted or rate-limited.
+
+```bash
+# Smoke tier (90 turns; add --turn1-only for 30 turns)
+npx tsx evals/v3/run-claude-friend.ts --tier smoke --out-dir /tmp/sapho-eval-v3-claude
+
+# Full 24-task wave (240 turns; auto-resumes cleanly if a Max 5h limit is hit)
+npx tsx evals/v3/run-claude-friend.ts --tier full --out-dir /tmp/sapho-eval-v3-claude
 ```
