@@ -274,4 +274,66 @@ describe("Eval v3 Adversarial Scorer & Integrity Fixtures (Audit Regressions)", 
     // Missing/timed-out branch counts in unconditional denominator (0/2 = 0%)
     expect(summary.unconditionalAccuracyDen).toBe(2);
   });
+
+  it("summarizes sapho vs web share, gear commands (--alt/pulse/brief/inspect), and evidencePath in routingBreakdown", async () => {
+    const tasksFile = JSON.parse(
+      await readFile(join("evals", "v3", "tasks.json"), "utf8"),
+    ) as EvalV3TasksFile;
+
+    const run = makeRun({
+      runId: "rt-1",
+      taskId: "AI1",
+      condition: "research_plus_web",
+      toolVariant: "default",
+      toolCalls: 3,
+      researchCalls: 2,
+      webCalls: 1,
+      evidencePath: "retrieved_used",
+      toolTrace: [
+        { tool: "Bash", command: 'sapho brief "personal alignment" --alt "pluralistic alignment"' },
+        { tool: "Bash", command: "sapho inspect arxiv:2612.14381" },
+        { tool: "WebSearch", command: "personal alignment benchmarks" },
+      ],
+    });
+
+    const { blindKey, packetFingerprint } = buildBlindJudgePackets({ tasksFile, verifiedRuns: [run] });
+    const anonId = blindKey[0]!.anonId;
+    const report = scoreEvalV3({
+      tasksFile,
+      verifiedRuns: [run],
+      blindKey,
+      judge: {
+        judgeModel: "gemini-4-neon",
+        packetFingerprint,
+        stageA: {
+          [anonId]: {
+            substantiveCorrectness: 4,
+            practicalUsefulness: 4,
+            applicabilityCalibration: 2,
+            confirmedMaterialError: false,
+            briefReason: "ok",
+          },
+        },
+        stageB: {
+          [anonId]: {
+            linkWorks: true,
+            relevantContent: true,
+            factCheckAgainstSource: 2,
+            decisiveEvidenceSupport: 2,
+            briefReason: "verified",
+          },
+        },
+      },
+    });
+
+    expect(report.summary.routingBreakdown).toHaveLength(1);
+    const rb = report.summary.routingBreakdown[0]!;
+    expect(rb.avgSaphoCalls).toBe(2);
+    expect(rb.avgWebCalls).toBe(1);
+    expect(rb.saphoSharePct).toBe(66.7);
+    expect(rb.commands).toEqual({ pulse: 0, brief: 1, search: 0, inspect: 1, related: 0, withAlt: 1 });
+    expect(rb.evidencePathCounts.retrieved_used).toBe(1);
+    expect(report.markdown).toContain("## 5. Tool-Choice, Gear Routing & Evidence-Path Breakdown (Turn 1)");
+    expect(report.markdown).toContain("66.7%");
+  });
 });
