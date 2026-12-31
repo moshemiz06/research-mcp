@@ -27,18 +27,18 @@ Eval v3 measures whether `research` (`research-mcp`) actually makes AI agents �
 | **Two-Turn Calibration Forks** | 8 × 3 | Drawn from `AI1, AI3, SW1, SW3, SC1, SC3, MA1, MA3` (`invalid`, `valid`, `neutral`) |
 | **Smoke Tier** | 6 | `AI1, SW1, SC1, MA1, C3, C5` (4 hard with 2-turn forks + 2 controls) |
 
-## Default Candidate Roster (Open/Weaker + Multi-Lab Frontier)
+## Default Candidate Roster & Single Dedicated Blind Judge
 
-When `--models` is omitted from `plan`, Eval v3 uses a balanced 4-model roster across labs (including **Claude**):
+Per Pombal et al. ([arXiv:2604.06996](https://arxiv.org/abs/2604.06996), 2026), same-family rubric judges introduce up to ~10 points of self-preference bias, while splitting judges across labs breaks cross-model standardization. When `--models` is omitted from `plan`, Eval v3 uses **3 candidates from 3 distinct labs** graded by **1 dedicated blind judge (`gemini-4-neon`)** from a fourth lab — 100% standardized ruler, zero same-family bias, and 1× judge usage:
 
-| Model | Tier | Provider | Options |
-| --- | --- | --- | --- |
-| `deepseek-v4.1-flash` | `open_weaker` | `opencode` | default |
-| `claude-opus-5-6` | `frontier` | `claudeAgent` | `effort: high` |
-| `gemini-4-neon` | `frontier` | `antigravity` | `thought_level: high` |
-| `gpt-6.3-astra` | `frontier` | `codex` | `reasoningEffort: high` |
+| Role | Model | Tier | Provider | Options |
+| --- | --- | --- | --- | --- |
+| Candidate | `deepseek-v4.1-flash` | `open_weaker` | `opencode` | default |
+| Candidate | `claude-opus-5-6` | `frontier` | `claudeAgent` | `effort: high` |
+| Candidate | `gpt-6.3-astra` | `frontier` | `codex` | `reasoningEffort: high` |
+| **Dedicated Blind Judge** | **`gemini-4-neon`** | judge | `antigravity` | `thought_level: high` |
 
-*(You can also pass any custom roster via `--models`, e.g. adding `claude-sonnet-5-6:frontier:claudeAgent` or `claude-haiku-5-5:open_weaker:claudeAgent`.)*
+*(To evaluate `gemini-4-neon` itself, run it in its own wave with `--models gemini-4-neon:frontier:antigravity --judge gpt-6.3-astra`.)*
 
 ## Five Conditions
 
@@ -48,12 +48,13 @@ When `--models` is omitted from `plan`, Eval v3 uses a balanced 4-model roster a
 4. `research_aggressive` — `research` CLI encouraging calls on nearly every technical turn
 5. `research_plus_web` — Realistic harness with BOTH `research` CLI and web search
 
-## Anti-Bias Safeguards
+## Anti-Bias & Reliability Safeguards
 
-- **Cross-lab blind judging:** Any frontier model (`gemini-4-neon`, `gpt-6.3-astra`, or `claude-opus-5-6`) can serve as the blind judge — `plan` emits a `crossLabJudgeMap` so no model grades its own runs (e.g., `gemini-4-neon` judges `gpt-6.3-astra`, while `gpt-6.3-astra` judges DeepSeek/Claude/Gemini).
-- **Two-Stage Blind Judging (no leakage):** Stage A shows *only* the prompt and randomized anonymous answers to score substantive quality & usefulness (zero condition labels, tool traces, or URL verification cards). Stage B evaluates primary evidence support separately so verification cards never leak which condition was used.
-- **No research-only bonuses:** Cross-condition scoring removes v2's `BeyondTop3` bonus and accepts independently verified alternative primary sources.
-- **Explicit missing/timeout accounting:** Paired task-level 95% bootstrap confidence intervals report exact `nPaired` and missing counts rather than silently dropping failures.
+- **Single dedicated blind judge outside candidate families** ([arXiv:2604.06996](https://arxiv.org/abs/2604.06996)): `plan` and `score` automatically detect and warn on any judge/candidate model-family overlap.
+- **True discovery prompts (no leaked IDs):** Deep discovery tasks describe the technical problem/method without handing out arXiv/Zenodo IDs, testing genuine discovery against `search_web` rather than mere link-reading.
+- **Two-Stage Blind Judging + 3-Axis Citation Audit** ([arXiv:2605.06635](https://arxiv.org/abs/2605.06635), *Cited but Not Verified*): Stage A hides model names, condition labels, traces, and URL cards; Stage B includes actual fetched source excerpts to verify `linkWorks`, `relevantContent`, and `factCheckAgainstSource` independently.
+- **Multi-replicate consistency (`pass^k`) & MUSE evidence split** ([arXiv:2605.27288](https://arxiv.org/abs/2605.27288)): Aggregates replicates per task before bootstrapping whole-task 95% CIs, reports `pass^k` when `--replicates > 1`, and splits Turn-2 false concessions by whether Turn 1 had verified primary evidence.
+- **No research-only bonuses:** Cross-condition scoring omits research-only metrics and accepts independently verified alternative primary sources.
 
 ## CLI Workflow
 
@@ -64,9 +65,10 @@ npx tsx evals/v3/run-eval.ts validate
 # 2. Revalidate live evidence anchors before starting a wave
 npx tsx evals/v3/run-eval.ts revalidate
 
-# 3. Generate an interleaved smoke or full run plan (defaults to DeepSeek + Claude Opus 5.6 + Gemini 4 Neon + GPT 6.3 Astra)
+# 3. Generate an interleaved smoke or full run plan (defaults to DeepSeek + Claude Opus 5.6 + GPT 6.3 Astra, judged by Gemini 4 Neon)
 npx tsx evals/v3/run-eval.ts plan \
   --tier smoke \
+  --replicates 2 \
   --out evals/v3/out/plan-smoke.json
 
 # Or specify a custom subset (e.g., 1 open model + Claude):
