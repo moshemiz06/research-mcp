@@ -12,6 +12,7 @@ import type {
   ResearchSearchOutput,
   TrendingOutput,
 } from "./core/engine.js";
+import { countContentWords } from "./utils/query.js";
 
 function formatMetrics(metrics: ArtifactMetrics): string {
   const parts: string[] = [];
@@ -107,6 +108,11 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
   if (output.altQueries && output.altQueries.length > 0) {
     lines.push(`Alternate phrasings: ${output.altQueries.map((q) => `"${q}"`).join(", ")}`);
   }
+  if (output.autoDistilledQueries && output.autoDistilledQueries.length > 0) {
+    lines.push(
+      `Auto-shortened long query: ${output.autoDistilledQueries.map((q) => `"${q}"`).join(", ")}`,
+    );
+  }
   if (output.rerankedBy) {
     lines.push(`Local semantic reranker: \`${output.rerankedBy}\``);
   }
@@ -126,12 +132,17 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
 
   if (output.skippedUnconfigured.length > 0) {
     lines.push(
-      `\n_Optional unconfigured sources skipped: ${output.skippedUnconfigured.join(", ")} (call \`list_sources\` for setup hints)._`,
+      `\n_Optional unconfigured sources skipped: ${output.skippedUnconfigured.join(", ")} (run \`sapho sources\` for setup hints)._`,
     );
   }
 
   if (output.clusters.length === 0) {
-    lines.push("\nNo matching artifacts found. Try broadening the query or recency window.");
+    const wordCount = countContentWords(output.query);
+    lines.push(
+      wordCount >= 7
+        ? `\nNo matching artifacts found. Your query has ${wordCount} keywords—long queries often miss strict APIs. Retry with 2–5 core terms and optional \`--alt "<synonym>"\`.`
+        : "\nNo matching artifacts found. Try broadening the query, adding `--alt \"<synonym>\"`, or widening the recency window.",
+    );
     return lines.join("\n");
   }
 
@@ -149,7 +160,7 @@ export function formatSearchOutput(output: ResearchSearchOutput): string {
   }
 
   lines.push(
-    "_Tip: Call `inspect_artifact` with any ID or URL above to read the full README, paper abstract/links, model card, or HN thread; call `find_related` to traverse citations, linked code, and discussions._",
+    "_Tip: Use `sapho inspect <id-or-url>` to read the full README, paper, model card, or package metadata; use `sapho related <id-or-url>` for citations and linked code. Cite full `https://` URLs (not bare IDs like `arxiv:...` or package names)._",
   );
   return lines.join("\n");
 }
@@ -220,6 +231,19 @@ export function formatInspectionOutput(res: InspectionResult): string {
     lines.push(`\n## ${sec.heading}\n`);
     lines.push(sec.content);
   }
+
+  const citeParts: string[] = [res.url];
+  const primaryLinkTypes = new Set(["arxiv", "github", "doi", "huggingface"]);
+  const seenCiteUrls = new Set<string>([res.url.toLowerCase()]);
+  for (const l of res.links) {
+    if (!primaryLinkTypes.has(l.type)) continue;
+    const key = l.url.toLowerCase();
+    if (seenCiteUrls.has(key)) continue;
+    seenCiteUrls.add(key);
+    citeParts.push(`${l.label || l.type}: ${l.url}`);
+    if (citeParts.length >= 3) break;
+  }
+  lines.push(`\n---\n**Cite**: ${citeParts.join(" | ")}`);
 
   return lines.join("\n");
 }
@@ -301,12 +325,21 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
     `Domain: **${pulse.resolvedDomain}** | **${pulse.clusters.length}** quick hits in **${pulse.durationMs}ms** (${pulse.sourcesQueried.join(", ")})`,
   ];
 
+  if (pulse.autoDistilledQuery) {
+    lines.push(`Auto-shortened long query: "${pulse.autoDistilledQuery}"`);
+  }
+
   if (pulse.warnings.length > 0) {
     lines.push(`_Notes: ${pulse.warnings.slice(0, 3).join("; ")}_`);
   }
 
   if (pulse.clusters.length === 0) {
-    lines.push("\nNo fast matches found. Try `sapho brief` for a wider multi-source landscape sweep.");
+    const wordCount = countContentWords(pulse.query);
+    lines.push(
+      wordCount >= 7
+        ? `\nNo fast matches found. Your query has ${wordCount} keywords—try 2–5 core terms or \`sapho brief\` with \`--alt "<synonym>"\`.`
+        : "\nNo fast matches found. Try `sapho brief` for a wider multi-source landscape sweep.",
+    );
     return lines.join("\n");
   }
 
@@ -324,7 +357,7 @@ export function formatPulseOutput(pulse: ResearchPulseOutput): string {
     );
   }
   lines.push(
-    "\n_Fast check complete. Use `sapho inspect <id>` for exact details or `sapho brief` for a full categorized landscape._",
+    "\n_Fast check complete. Use `sapho inspect <id>` for exact details or `sapho brief` for a full landscape. Cite full `https://` URLs (not bare IDs like `arxiv:...` or package names)._",
   );
   return lines.join("\n");
 }
@@ -375,6 +408,11 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
   ];
   if (brief.altQueries && brief.altQueries.length > 0) {
     headerLines.push(`Alternate phrasings: ${brief.altQueries.map((q) => `"${q}"`).join(", ")}`);
+  }
+  if (brief.autoDistilledQueries && brief.autoDistilledQueries.length > 0) {
+    headerLines.push(
+      `Auto-shortened long query: ${brief.autoDistilledQueries.map((q) => `"${q}"`).join(", ")}`,
+    );
   }
   if (brief.discoveredTerms && brief.discoveredTerms.length > 0) {
     headerLines.push(
@@ -534,15 +572,18 @@ export function formatBriefOutput(brief: ResearchBriefOutput): string {
     trailText = trailLines.join("\n");
   }
 
+  const footer =
+    "\n_Cite full `https://` URLs from above (not bare IDs like `arxiv:...` or package names)._";
   let output = landscapeText
     ? `${headerText}\n${landscapeText}${trailText ? `\n${trailText}` : ""}\n${deepDiveBlocks.join("\n")}`
     : `${headerText}${trailText ? `\n${trailText}` : ""}\n${deepDiveBlocks.join("\n")}`;
 
-  if (output.length > budget) {
-    output = `${output.slice(0, Math.max(0, budget - 1)).trimEnd()}…`;
+  const bodyBudget = Math.max(0, budget - footer.length);
+  if (output.length > bodyBudget) {
+    output = `${output.slice(0, Math.max(0, bodyBudget - 1)).trimEnd()}…`;
   }
 
-  return output;
+  return `${output}${footer}`;
 }
 
 export function formatSourcesOutput(statuses: AdapterStatus[]): string {

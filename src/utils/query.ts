@@ -659,6 +659,168 @@ export function extractComparisonEntities(query: string): ExtractedEntity[] {
 }
 
 /**
+ * Counts meaningful non-stopword content tokens in a query.
+ */
+export function countContentWords(raw: string): number {
+  const tokens = raw
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[?!,;()[\]{}"'`]/g, " ")
+    .split(/\s+/)
+    .map((t) => t.replace(/^[:.]+|[:.]+$/g, ""))
+    .filter(Boolean);
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    const lower = tok.toLowerCase();
+    if (lower.length < 2 || STOPWORDS.has(lower) || LEXICAL_NOISE_WORDS.has(lower)) continue;
+    seen.add(lower);
+  }
+  return seen.size;
+}
+
+const DISTILL_GENERIC_MODIFIERS = new Set([
+  "training-free",
+  "training",
+  "open-weight",
+  "open-weights",
+  "open-source",
+  "frozen",
+  "late",
+  "early",
+  "prevents",
+  "preventing",
+  "prevent",
+  "avoid",
+  "avoiding",
+  "paper",
+  "papers",
+  "preprint",
+  "preprints",
+  "literature",
+  "study",
+  "studies",
+  "method",
+  "methods",
+  "approach",
+  "approaches",
+  "technique",
+  "techniques",
+  "framework",
+  "frameworks",
+  "algorithm",
+  "algorithms",
+  "system",
+  "systems",
+  "model",
+  "models",
+  "llm",
+  "llms",
+  "tool",
+  "tools",
+  "library",
+  "libraries",
+  "benchmark",
+  "benchmarks",
+  "evaluation",
+  "performance",
+  "results",
+  "evidence",
+  "empirical",
+  "novel",
+  "improved",
+  "efficient",
+  "effective",
+  "simple",
+  "scalable",
+  "fast",
+  "large",
+  "small",
+  "current",
+  "recent",
+  "latest",
+  "modern",
+  "2024",
+  "2025",
+  "2026",
+  "2027",
+]);
+
+/**
+ * Automatically distills overlong queries (>= 7 content words) into 1-2 complementary
+ * 3-4 word core keyword phrasings covering both the leading and trailing technical
+ * concepts. Returns [] for short/normal queries, URLs, or explicit paper IDs.
+ */
+export function distillLongQuery(
+  raw: string,
+  options: { minTokens?: number; maxVariants?: number } = {},
+): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (/^https?:\/\//i.test(trimmed)) return [];
+  if (/\b\d{4}\.\d{4,5}(?:v\d+)?\b/.test(trimmed) || /\b10\.\d{4,9}\/\S+/i.test(trimmed)) {
+    return [];
+  }
+
+  const minTokens = options.minTokens ?? 7;
+  const maxVariants = options.maxVariants ?? 2;
+
+  const rawTokens = trimmed
+    .replace(/[?!,;()[\]{}"'`]/g, " ")
+    .split(/\s+/)
+    .map((t) => t.replace(/^[:.]+|[:.]+$/g, ""))
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const content: string[] = [];
+  for (const tok of rawTokens) {
+    const lower = tok.toLowerCase();
+    if (lower.length < 2 || STOPWORDS.has(lower) || LEXICAL_NOISE_WORDS.has(lower)) continue;
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    content.push(tok);
+  }
+
+  if (content.length < minTokens) return [];
+
+  const specific = content.filter((t) => !DISTILL_GENERIC_MODIFIERS.has(t.toLowerCase()));
+  const pool = specific.length >= 4 ? specific : content;
+
+  const variants: string[] = [];
+  const seenKeys = new Set<string>([trimmed.toLowerCase()]);
+
+  const pushVariant = (terms: string[]) => {
+    const deduped: string[] = [];
+    const localSeen = new Set<string>();
+    for (const t of terms) {
+      const k = t.toLowerCase();
+      if (localSeen.has(k)) continue;
+      localSeen.add(k);
+      deduped.push(t);
+    }
+    if (deduped.length < 2) return;
+    const candidate = deduped.join(" ");
+    const key = candidate.toLowerCase();
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    variants.push(candidate);
+  };
+
+  // Variant 1: concise leading core (3-4 high-signal terms)
+  pushVariant(pool.slice(0, Math.min(4, Math.ceil(pool.length / 2))));
+
+  // Variant 2: complementary trailing core (terms from the second half that toLexicalQuery(q, 5) drops!)
+  if (maxVariants >= 2 && pool.length >= 5) {
+    const splitAt = Math.min(4, Math.floor(pool.length / 2));
+    const trailing = pool.slice(splitAt);
+    const secondHalf = trailing.slice(-4);
+    if (secondHalf.length >= 2) {
+      pushVariant(secondHalf);
+    }
+  }
+
+  return variants.slice(0, maxVariants);
+}
+
+/**
  * Produces a broader fallback query (top 2-3 highest-signal terms)
  * when a strict lexical search returns too few results.
  */

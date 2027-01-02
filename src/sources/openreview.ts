@@ -146,7 +146,9 @@ export class OpenReviewAdapter implements SourceAdapter {
           title,
           url: forumUrl,
           summary: truncateText(summaryText, 600),
-          authors: (note.content?.authors?.value ?? []).slice(0, 8),
+          authors: (Array.isArray(note.content?.authors?.value) ? note.content.authors.value : [])
+            .filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+            .slice(0, 8),
           publishedAt: ts ? new Date(ts).toISOString() : undefined,
           metrics: {},
           tags: [

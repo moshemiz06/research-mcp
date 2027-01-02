@@ -60,7 +60,7 @@ export function createResearchServer(engine = new ResearchEngine()): McpServer {
       instructions: [
         "Sapho gives you stateless, live research across GitHub, Hugging Face, arXiv, OpenReview, OpenAlex (+ Crossref fallback), Europe PMC, curated engineering blogs, LessWrong, Kaggle/Zenodo, StackExchange, YouTube (with descriptions/transcripts), Hacker News, Bluesky, npm/crates/PyPI, and optional Reddit, X/Twitter & Exa backends.",
         "Use two gears: call `sapho_pulse` (~0.7s) for quick reality checks on current versions, releases, models, papers, or fast-moving claims; call `sapho_brief` for a categorized landscape map (~20 items balanced across papers, code, models/datasets, blogs, and talks/community) plus deep dives when exploring a topic, comparing approaches, or brainstorming a project.",
-        "Follow up with `inspect_artifact` (with optional `path` or `grep`) and `find_related` to verify specifics and surface trade-offs before synthesizing.",
+        "Follow up with `inspect_artifact` (with optional `path` or `grep`) and `find_related` to verify specifics and surface trade-offs before synthesizing. Keep queries concise (2–5 core terms, using `altQueries` for synonyms) and always cite the full canonical `https://` URLs returned by Sapho rather than bare IDs or package names.",
       ].join(" "),
     },
   );

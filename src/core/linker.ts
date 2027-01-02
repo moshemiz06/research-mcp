@@ -471,8 +471,14 @@ export function extractKeyPeople(
       if (member.source === "blogs" || member.source === "docs" || member.source === "benchmarks") {
         continue;
       }
-      for (const rawAuthor of member.authors) {
-        const cleaned = rawAuthor.replace(/^@/, "").trim();
+      for (const rawAuthor of member.authors ?? []) {
+        const authorText =
+          typeof rawAuthor === "string"
+            ? rawAuthor
+            : rawAuthor && typeof rawAuthor === "object" && "name" in rawAuthor && typeof (rawAuthor as { name?: unknown }).name === "string"
+              ? (rawAuthor as { name: string }).name
+              : "";
+        const cleaned = authorText.replace(/^@/, "").trim();
         if (cleaned.length < 3 || cleaned.length > 60) continue;
         const norm = cleaned.toLowerCase().replace(/\s+/g, " ");
         if (GENERIC_AUTHOR_NAMES.has(norm)) continue;
