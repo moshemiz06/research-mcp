@@ -15,7 +15,7 @@ import {
   normalizeDoi,
   recencyToCutoffDate,
 } from "../utils/identifiers.js";
-import { relaxLexicalQuery, toLexicalQuery } from "../utils/query.js";
+import { distillLongQuery, relaxLexicalQuery, toLexicalQuery } from "../utils/query.js";
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -147,6 +147,30 @@ const ARXIV_GENERIC_MODIFIERS = new Set([
   "results",
   "lossless",
   "near-lossless",
+  "training-free",
+  "open-weight",
+  "open-weights",
+  "frozen",
+  "prevents",
+  "preventing",
+  "late",
+  "approach",
+  "approaches",
+  "framework",
+  "frameworks",
+  "algorithm",
+  "algorithms",
+  "technique",
+  "techniques",
+  "novel",
+  "improved",
+  "efficient",
+  "effective",
+  "simple",
+  "scalable",
+  "fast",
+  "large",
+  "small",
   "current",
   "recent",
   "latest",
@@ -169,7 +193,7 @@ export function buildArxivSearchQuery(
   options: { maxTerms?: number; submittedSince?: Date; now?: Date } = {},
 ): string {
   const maxTerms = options.maxTerms ?? 4;
-  const cleaned = toLexicalQuery(queryText, 6).replace(/[()"]/g, " ");
+  const cleaned = toLexicalQuery(queryText, 12).replace(/[()"]/g, " ");
   const allTerms = cleaned
     .split(/\s+/)
     .filter((t) => t.length > 0 && !/^\d{4}\.\d{4,5}(?:v\d+)?$/i.test(t) && !/^arxiv$/i.test(t));
@@ -389,9 +413,10 @@ export class ArxivAdapter implements SourceAdapter {
       } else {
         artifacts = await fetchFeed(query.query);
         if (artifacts.length < 2) {
-          const relaxed = relaxLexicalQuery(query.query);
-          if (relaxed) {
-            const extra = await fetchFeed(relaxed, { maxTerms: 3 }).catch(
+          const distilled = distillLongQuery(query.query);
+          const fallbackQuery = distilled[1] ?? distilled[0] ?? relaxLexicalQuery(query.query);
+          if (fallbackQuery) {
+            const extra = await fetchFeed(fallbackQuery, { maxTerms: 3 }).catch(
               () => [] as ResearchArtifact[],
             );
             const seen = new Set(artifacts.map((a) => a.id));

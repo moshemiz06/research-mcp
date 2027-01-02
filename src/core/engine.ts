@@ -24,6 +24,7 @@ import {
   recencyToCutoffDate,
 } from "../utils/identifiers.js";
 import {
+  distillLongQuery,
   extractComparisonEntities,
   extractExpansionTerms,
   normalizeAltQueries,
@@ -44,6 +45,7 @@ import { isLocalRerankEnabled, rerankClusters } from "./rerank.js";
 export interface ResearchSearchOutput {
   query: string;
   altQueries?: string[];
+  autoDistilledQueries?: string[];
   resolvedDomain: Exclude<DomainCategory, "auto">;
   resolvedIntent?: Exclude<QueryIntent, "auto">;
   sourcesQueried: SourceId[];
@@ -64,6 +66,7 @@ export interface ResearchSearchOutput {
 
 export interface ResearchPulseOutput {
   query: string;
+  autoDistilledQuery?: string;
   resolvedDomain: Exclude<DomainCategory, "auto">;
   sourcesQueried: SourceId[];
   durationMs: number;
@@ -81,6 +84,7 @@ export interface BriefTrailDiscoveries {
 export interface ResearchBriefOutput {
   query: string;
   altQueries?: string[];
+  autoDistilledQueries?: string[];
   discoveredTerms?: string[];
   resolvedDomain: Exclude<DomainCategory, "auto">;
   resolvedIntent?: Exclude<QueryIntent, "auto">;
@@ -215,6 +219,7 @@ export class ResearchEngine {
 
   async search(params: {
     query: string;
+    rankQuery?: string;
     altQueries?: string[];
     domain?: DomainCategory;
     intent?: QueryIntent;
@@ -236,11 +241,25 @@ export class ResearchEngine {
     const limit = Math.min(Math.max(params.limit ?? 15, 1), 30);
     const noCache = Boolean(params.noCache);
     const rerank = isLocalRerankEnabled(params.rerank);
-    const altQueries = normalizeAltQueries(params.query, params.altQueries);
+    const explicitAltQueries = normalizeAltQueries(params.query, params.altQueries);
+    const effectiveDeadline =
+      params.adapterDeadlineMs ??
+      (params.sources && params.sources.length > 0
+        ? EXPLICIT_SOURCE_ADAPTER_TIMEOUT_MS
+        : MULTI_SOURCE_ADAPTER_TIMEOUT_MS);
+    const autoDistilledQueries =
+      effectiveDeadline >= 2_500 && explicitAltQueries.length < 2
+        ? distillLongQuery(params.query, { maxVariants: 2 - explicitAltQueries.length }).filter(
+            (q) => !explicitAltQueries.some((a) => a.toLowerCase() === q.toLowerCase()),
+          )
+        : [];
+    const altQueries = [...explicitAltQueries, ...autoDistilledQueries];
+    const rankingQuery = (params.rankQuery ?? params.query).trim();
 
     const cacheKey = JSON.stringify({
       scope: authCacheScope(),
       q: params.query.trim().toLowerCase(),
+      rq: rankingQuery.toLowerCase(),
       alts: altQueries.map((a) => a.toLowerCase()),
       domain,
       intent,
@@ -375,7 +394,7 @@ export class ResearchEngine {
       }
 
       let clusters = clusterAndRankArtifacts(allArtifacts, {
-        query: params.query,
+        query: rankingQuery,
         altQueries,
         sort,
         limit: rerank ? Math.min(25, Math.max(limit + 8, limit)) : limit,
@@ -386,7 +405,7 @@ export class ResearchEngine {
       let rerankedBy: string | undefined;
       let rerankFallback = false;
       if (rerank && clusters.length > 1) {
-        const rr = await rerankClusters(params.query, clusters);
+        const rr = await rerankClusters(rankingQuery, clusters);
         clusters = rr.clusters.slice(0, limit);
         if (rr.applied && rr.modelId) {
           rerankedBy = rr.modelId;
@@ -406,8 +425,9 @@ export class ResearchEngine {
       const keyPeople = extractKeyPeople(clusters);
 
       const out: ResearchSearchOutput = {
-        query: params.query.trim(),
-        ...(altQueries.length > 0 ? { altQueries } : {}),
+        query: rankingQuery,
+        ...(explicitAltQueries.length > 0 ? { altQueries: explicitAltQueries } : {}),
+        ...(autoDistilledQueries.length > 0 ? { autoDistilledQueries } : {}),
         resolvedDomain,
         resolvedIntent,
         sourcesQueried: selected.map((a) => a.id),
@@ -633,9 +653,11 @@ export class ResearchEngine {
 
     const resolvedDomain = domain === "auto" ? inferDomain(params.query) : domain;
     const fastSources = fastSourcesByDomain[resolvedDomain] ?? fastSourcesByDomain.general;
+    const pulseDistilled = distillLongQuery(params.query, { maxVariants: 1 })[0];
 
     const searchOut = await this.search({
-      query: params.query,
+      query: pulseDistilled ?? params.query,
+      rankQuery: params.query,
       domain: resolvedDomain,
       sources: fastSources,
       includeX: false,
@@ -649,6 +671,7 @@ export class ResearchEngine {
 
     return {
       query: searchOut.query,
+      ...(pulseDistilled ? { autoDistilledQuery: pulseDistilled } : {}),
       resolvedDomain: searchOut.resolvedDomain,
       sourcesQueried: searchOut.sourcesQueried,
       durationMs: Date.now() - started,
@@ -1034,6 +1057,9 @@ export class ResearchEngine {
     return {
       query: searchOut.query,
       ...(altQueries.length > 0 ? { altQueries } : {}),
+      ...(searchOut.autoDistilledQueries?.length
+        ? { autoDistilledQueries: searchOut.autoDistilledQueries }
+        : {}),
       ...(discoveredTerms.length > 0 ? { discoveredTerms } : {}),
       resolvedDomain: searchOut.resolvedDomain,
       resolvedIntent: searchOut.resolvedIntent,
